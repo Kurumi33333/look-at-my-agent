@@ -1,0 +1,9 @@
+[package]
+name = "provider-codex"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+agent-signal-core = { path = "../agent-signal-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }

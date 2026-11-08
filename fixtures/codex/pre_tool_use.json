@@ -1,0 +1,7 @@
+{
+  "type": "pre_tool_use",
+  "session_id": "9a410000-0000-0000-0000-0000c8b00000",
+  "turn_id": "turn-0009",
+  "tool_call_id": "call_42",
+  "ts": 1762500010000
+}

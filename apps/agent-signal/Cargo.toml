@@ -1,0 +1,14 @@
+[package]
+name = "agent-signal"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "agent-signal"
+path = "src/main.rs"
+
+[dependencies]
+agent-signal-core = { path = "../../crates/agent-signal-core" }
+agent-signal-config = { path = "../../crates/agent-signal-config" }
+ui-protocol = { path = "../../crates/ui-protocol" }
+serde_json = { workspace = true }

@@ -1,0 +1,11 @@
+/target
+/ui/node_modules
+/ui/dist
+*.log
+*.tmp
+err*.txt
+.DS_Store
+Thumbs.db
+
+ui/*.tsbuildinfo
+ui/tsconfig.tsbuildinfo

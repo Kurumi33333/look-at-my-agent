@@ -1,0 +1,8 @@
+{
+  "hook_event_name": "PermissionRequest",
+  "session_id": "5b9e0000-0000-0000-0000-0000a3070000",
+  "prompt_id": "turn-0001",
+  "request_id": "perm-77",
+  "tool_name": "Write",
+  "ts": 1762500002000
+}

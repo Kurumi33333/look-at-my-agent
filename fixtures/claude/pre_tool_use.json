@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "5b9e0000-0000-0000-0000-0000a3070000",
+  "prompt_id": "turn-0001",
+  "tool_use_id": "toolu_01abc",
+  "tool_name": "Bash",
+  "tool_input": { "command": "npm run build" },
+  "ts": 1762500000000
+}

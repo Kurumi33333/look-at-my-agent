@@ -1,0 +1,11 @@
+[package]
+name = "agent-signal-hook"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "agent-signal-hook"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }
