@@ -18,10 +18,11 @@ use windows::{
         Graphics::Gdi::{
             BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
             CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, ExtTextOutW,
-            FillRect, GetDC, GetMonitorInfoW, GetPixel, GetStockObject, GetTextExtentPoint32W,
-            InvalidateRect, MonitorFromWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-            SetWindowRgn, TextOutW, BACKGROUND_MODE, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-            DIB_USAGE, ETO_CLIPPED, HDC, MONITORINFO, NULL_BRUSH, PAINTSTRUCT, PEN_STYLE,
+            FillRect, GetDC, GetMonitorInfoW, GetPixel, GetStockObject, GetSysColor,
+            GetTextExtentPoint32W, InvalidateRect, MonitorFromWindow, ReleaseDC, SelectObject,
+            SetBkMode, SetTextColor, SetWindowRgn, TextOutW, BACKGROUND_MODE, BITMAPINFO,
+            BITMAPINFOHEADER, BLENDFUNCTION, DIB_USAGE, ETO_CLIPPED, HDC, MONITORINFO, NULL_BRUSH,
+            PAINTSTRUCT, PEN_STYLE, SYS_COLOR_INDEX,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -514,6 +515,7 @@ unsafe fn paint(hwnd: HWND) {
     let _ = EndPaint(hwnd, &ps);
 }
 // ------------------------------------------------------------------ 悬停卡
+#[allow(dead_code)]
 fn fly_w() -> i32 {
     sc(236)
 }
@@ -521,6 +523,7 @@ fn fly_h() -> i32 {
     sc(122)
 }
 
+#[allow(dead_code)]
 unsafe fn flyout(hinstance: windows::Win32::Foundation::HINSTANCE) -> HWND {
     if let Some(h) = FLYOUT.with(|v| v.get()) {
         if !h.is_invalid() {
@@ -599,6 +602,7 @@ fn blend_tint(c: COLORREF, ratio: f32) -> COLORREF {
     rgb(mix(r), mix(g), mix(b))
 }
 
+#[allow(dead_code)]
 unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == WM_PAINT {
         let mut ps = PAINTSTRUCT::default();
@@ -614,7 +618,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, cw, ch, sc(12), sc(12));
         SelectObject(dc, o);
         let _ = DeleteObject(bg);
-        let pen = CreatePen(PEN_STYLE(0), 1, rgb(226, 231, 238));
+        let pen = CreatePen(PEN_STYLE(0), 1, COLORREF(GetSysColor(SYS_COLOR_INDEX(16))));
         let op = SelectObject(dc, pen);
         let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
         let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, cw, ch, sc(12), sc(12));
@@ -758,13 +762,13 @@ fn show_flyout(parent: HWND, lamp: usize) {
         let mut pr = RECT::default();
         let _ = GetWindowRect(parent, &mut pr);
         let mut x = pr.left + lamp_x(lamp) - fly_w() / 2;
-        let y = pr.top - fly_h() - 8;
+        let y = pr.top - fly_h() - 6;
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if GetMonitorInfoW(MonitorFromWindow(parent, Default::default()), &mut mi).as_bool() {
-            x = x.max(mi.rcWork.left + 8).min(mi.rcWork.right - fly_w() - 8);
+            x = x.max(mi.rcWork.left + 4).min(mi.rcWork.right - fly_w() - 4);
         }
         let _ = SetWindowPos(h, HWND_TOPMOST, x, y, fly_w(), fly_h(), SWP_NOACTIVATE);
         let _ = ShowWindow(h, SW_SHOWDEFAULT);
@@ -779,7 +783,6 @@ fn hide_flyout() {
         }
     }
 }
-
 // ------------------------------------------------------------------ 菜单
 fn open_menu(hwnd: HWND, x: i32, y: i32, lamp: usize) {
     unsafe {
@@ -865,6 +868,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_MOUSEMOVE => {
             let x = (l.0 & 0xffff) as i16 as i32;
             let hit = lamp_at(x);
+            eprintln!("[dbg] move x={} hit={:?}", x, hit);
             if HOVER.with(|v| v.get()) != hit {
                 HOVER.with(|v| v.set(hit));
                 match hit {
