@@ -8,6 +8,7 @@ members = [
     "crates/provider-codex",
     "crates/agent-signal-config",
     "crates/agent-signal-collector",
+    "crates/agent-signal-watch",
     "crates/ui-protocol",
 ]
 resolver = "2"

@@ -1,0 +1,17 @@
+[package]
+name = "agent-signal-watch"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+agent-signal-core = { path = "../agent-signal-core" }
+agent-signal-collector = { path = "../agent-signal-collector" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }

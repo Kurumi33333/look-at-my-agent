@@ -1,0 +1,522 @@
+//! B 模式真实监控：官方只读接口 + 本地 JSONL + 进程存活。
+//!
+//! 证据优先级（同一会话）：
+//!   1. 官方接口 `claude agents --json --all`（Claude）
+//!   2. 本地 transcript（Claude / Codex）
+//!   3. 进程存活（只用于“是否可能还在”，不能证明状态）
+//!
+//! 规则：没有明确结束证据就不判 Idle；证据不足保持 Unknown。
+
+use agent_signal_collector::Collector;
+use agent_signal_core::{AgentEvent, EventKind, EventSource, Outcome, Provider, SessionIdentity, UserStatus};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const TAIL_BYTES: u64 = 256 * 1024;
+const JSONL_MAX_AGE_SECS: u64 = 6 * 60 * 60; // 只跟最近 6 小时仍在写的文件
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionView {
+    pub provider: Provider,
+    pub session_id: String,
+    pub name: String,
+    pub cwd: String,
+    pub status: UserStatus,
+    pub evidence: String,
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawAgent {
+    #[serde(default)]
+    pid: Option<u32>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    sessionId: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    waitingFor: Option<String>,
+}
+
+/// 官方状态 → 用户状态。未知字符串一律 Unknown（不猜）。
+pub fn map_official_status(status: &str, waiting_for: Option<&str>) -> UserStatus {
+    let s = status.to_ascii_lowercase();
+    let w = waiting_for.unwrap_or("").to_ascii_lowercase();
+    if w.contains("permission") || s == "waiting" || s == "waiting_user" {
+        return UserStatus::WaitingUser;
+    }
+    match s.as_str() {
+        "busy" | "working" | "running" | "active" => UserStatus::Working,
+        "idle" | "done" | "completed" | "ready" => UserStatus::Idle,
+        "failed" | "error" => UserStatus::Failed,
+        "ended" | "exited" => UserStatus::Ended,
+        _ => UserStatus::Unknown,
+    }
+}
+
+pub fn parse_claude_agents(json: &str) -> Vec<SessionView> {
+    let Ok(list) = serde_json::from_str::<Vec<RawAgent>>(json) else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .filter_map(|a| {
+            let session_id = a.sessionId?;
+            let status = map_official_status(
+                a.status.as_deref().unwrap_or(""),
+                a.waitingFor.as_deref(),
+            );
+            Some(SessionView {
+                provider: Provider::Claude,
+                session_id,
+                name: a.name.unwrap_or_else(|| "Claude".into()),
+                cwd: a.cwd.unwrap_or_default(),
+                status,
+                evidence: "official: claude agents".into(),
+                pid: a.pid,
+            })
+        })
+        .collect()
+}
+
+/// 运行官方只读接口；失败返回 None（保留上一轮结果，不猜）
+pub fn query_claude_agents() -> Option<Vec<SessionView>> {
+    // npm 安装的是 claude.cmd/ps1，需要经 cmd /C 调用
+    let out = Command::new("cmd")
+        .args(["/C", "claude", "agents", "--json", "--all"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Some(parse_claude_agents(&text))
+}
+
+// ---------------------------------------------------------------- JSONL 游标
+
+struct Cursor {
+    offset: u64,
+    pending: Vec<u8>, // 未完成的半行
+    session: String,
+    provider: Provider,
+}
+
+pub struct Watcher {
+    collector: Collector,
+    cursors: HashMap<PathBuf, Cursor>,
+    meta: HashMap<String, (String, String, Option<u32>)>, // session -> (name, cwd, pid)
+    seq: u64,
+    last_official_ok: bool,
+}
+
+impl Watcher {
+    pub fn new() -> Self {
+        Self {
+            collector: Collector::new(),
+            cursors: HashMap::new(),
+            meta: HashMap::new(),
+            seq: 0,
+            last_official_ok: false,
+        }
+    }
+
+    /// 一次轮询：官方接口 → JSONL → 合并快照
+    pub fn poll(&mut self) -> Vec<SessionView> {
+        let official = query_claude_agents();
+        if let Some(list) = &official {
+            self.last_official_ok = true;
+            for v in list.iter().cloned() {
+                self.meta.insert(
+                    v.session_id.clone(),
+                    (v.name.clone(), v.cwd.clone(), v.pid),
+                );
+                self.push_official(v);
+            }
+        } else {
+            self.last_official_ok = false;
+        }
+
+        self.scan_jsonl();
+
+        let mut out: Vec<SessionView> = self
+            .collector
+            .sessions()
+            .into_iter()
+            .map(|s| {
+                let (name, cwd, pid) = self
+                    .meta
+                    .get(&s.identity.session_id)
+                    .cloned()
+                    .unwrap_or_else(|| ("Agent".into(), String::new(), None));
+                SessionView {
+                    provider: s.identity.provider,
+                    session_id: s.identity.session_id.clone(),
+                    name,
+                    cwd,
+                    status: s.status,
+                    evidence: s.reason,
+                    pid,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        out
+    }
+
+    fn push_official(&mut self, v: SessionView) {
+        let id = SessionIdentity {
+            provider: v.provider,
+            device_id: "local".into(),
+            config_root: "default".into(),
+            session_id: v.session_id.clone(),
+        };
+        self.seq += 1;
+        let turn = format!("official-{}", v.session_id);
+        let run = "official-run";
+        let ev = |kind: EventKind, tag: &str, source: EventSource| AgentEvent {
+            schema_version: agent_signal_core::SCHEMA_VERSION,
+            identity: id.clone(),
+            run_id: Some(run.into()),
+            turn_id: Some(turn.clone()),
+            agent_id: None,
+            parent_agent_id: None,
+            tool_call_id: None,
+            permission_request_id: None,
+            source_event_id: None,
+            occurred_at_ms: None,
+            received_at_ms: 0,
+            kind,
+            outcome: None,
+            source,
+            observation_id: format!("official:{}:{}:{}", v.session_id, self.seq, tag),
+        };
+        match v.status {
+            UserStatus::Working => {
+                let _ = self.collector.ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
+                let _ = self.collector.ingest(
+                    &ev(
+                        EventKind::ToolStarted {
+                            tool_call_id: "official-busy".into(),
+                        },
+                        "t",
+                        EventSource::Hook,
+                    ),
+                );
+            }
+            UserStatus::Idle => {
+                let _ = self.collector.ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(EventKind::TurnFinished, "fin", EventSource::Transcript));
+            }
+            UserStatus::WaitingUser => {
+                let _ = self.collector.ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
+                let _ = self.collector.ingest(
+                    &ev(
+                        EventKind::PermissionRequested {
+                            request_id: "official".into(),
+                        },
+                        "pr",
+                        EventSource::Hook,
+                    ),
+                );
+                let _ = self.collector.ingest(
+                    &ev(
+                        EventKind::PermissionConfirmed {
+                            request_id: "official".into(),
+                        },
+                        "pc",
+                        EventSource::Hook,
+                    ),
+                );
+            }
+            UserStatus::Failed => {
+                let _ = self.collector.ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
+                let _ = self.collector.ingest(
+                    &ev(
+                        EventKind::TurnFailed {
+                            reason: "official: failed".into(),
+                        },
+                        "fail",
+                        EventSource::Hook,
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn scan_jsonl(&mut self) {
+        let home = std::env::var("USERPROFILE").unwrap_or_default();
+        let roots = [
+            (PathBuf::from(&home).join(".claude/projects"), Provider::Claude),
+            (PathBuf::from(&home).join(".codex/sessions"), Provider::Codex),
+        ];
+        for (root, provider) in roots {
+            let mut stack = vec![root];
+            while let Some(dir) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                        continue;
+                    }
+                    if p.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                        continue;
+                    }
+                    let Ok(md) = e.metadata() else { continue };
+                    let fresh = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .map(|d| d.as_secs() <= JSONL_MAX_AGE_SECS)
+                        .unwrap_or(false);
+                    if !fresh {
+                        continue;
+                    }
+                    self.tail_file(&p, provider);
+                }
+            }
+        }
+    }
+
+    fn tail_file(&mut self, path: &Path, provider: Provider) {
+        let Ok(md) = std::fs::metadata(path) else { return };
+        let len = md.len();
+        let session = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        if !self.cursors.contains_key(path) {
+            self.cursors.insert(
+                path.to_path_buf(),
+                Cursor {
+                    offset: len.saturating_sub(TAIL_BYTES),
+                    pending: Vec::new(),
+                    session: session.clone(),
+                    provider,
+                },
+            );
+        }
+        let (mut offset, pending) = {
+            let c = self.cursors.get(path).unwrap();
+            (c.offset, c.pending.clone())
+        };
+        if len < offset {
+            offset = 0;
+        }
+        if len == offset {
+            return;
+        }
+        let Ok(mut f) = std::fs::File::open(path) else { return };
+        if f.seek(SeekFrom::Start(offset)).is_err() {
+            return;
+        }
+        let mut buf = Vec::new();
+        if f.take(TAIL_BYTES).read_to_end(&mut buf).is_err() {
+            return;
+        }
+        let first_read = !self.cursors.contains_key(path);
+        let mut data = pending;
+        data.extend_from_slice(&buf);
+        if first_read {
+            let id = SessionIdentity {
+                provider,
+                device_id: "local".into(),
+                config_root: "default".into(),
+                session_id: session.clone(),
+            };
+            self.seq += 1;
+            let mut run = AgentEvent::new(id.clone(), EventKind::RunStarted, EventSource::Transcript);
+            run.run_id = Some("log-run".into());
+            run.turn_id = Some("log-turn".into());
+            run.observation_id = format!("jsonl:{}:bootstrap-run", session);
+            let _ = self.collector.ingest(&run);
+            self.seq += 1;
+            let mut prompt = AgentEvent::new(id, EventKind::PromptSubmitted, EventSource::Transcript);
+            prompt.run_id = Some("log-run".into());
+            prompt.turn_id = Some("log-turn".into());
+            prompt.observation_id = format!("jsonl:{}:bootstrap-prompt", session);
+            let _ = self.collector.ingest(&prompt);
+        }
+        let mut consumed = 0usize;
+        for line in data.split_inclusive(|b| *b == b'\n') {
+            if !line.ends_with(b"\n") {
+                break;
+            }
+            consumed += line.len();
+            let text = String::from_utf8_lossy(line);
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_end()) {
+                if let Some(ev) = self.map_line(provider, &session, &v) {
+                    let _ = self.collector.ingest(&ev);
+                }
+            }
+        }
+        let rest = if consumed < data.len() { data[consumed..].to_vec() } else { Vec::new() };
+        if let Some(c) = self.cursors.get_mut(path) {
+            c.offset = offset + consumed as u64;
+            c.pending = rest;
+        }
+    }
+    fn map_line(
+        &mut self,
+        provider: Provider,
+        session: &str,
+        v: &serde_json::Value,
+    ) -> Option<AgentEvent> {
+        let id = SessionIdentity {
+            provider,
+            device_id: "local".into(),
+            config_root: "default".into(),
+            session_id: session.into(),
+        };
+        let mut ev = AgentEvent::new(id, EventKind::Heartbeat, EventSource::Transcript);
+        ev.run_id = Some("log-run".into());
+        ev.turn_id = Some("log-turn".into());
+        self.seq += 1;
+        ev.observation_id = format!("jsonl:{session}:{}", self.seq);
+        ev.received_at_ms = 0;
+
+        match provider {
+            Provider::Claude => map_claude(v, &mut ev)?,
+            Provider::Codex => map_codex(v, &mut ev)?,
+        }
+        Some(ev)
+    }
+}
+
+fn map_claude(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
+    let ty = v.get("type")?.as_str()?;
+    match ty {
+        "user" => {
+            let content = v.get("message")?.get("content")?;
+            if let Some(arr) = content.as_array() {
+                if let Some(item) = arr.iter().find(|x| {
+                    x.get("type").and_then(|t| t.as_str()) == Some("tool_result")
+                }) {
+                    let is_err = item
+                        .get("is_error")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false);
+                    ev.kind = EventKind::ToolFinished {
+                        tool_call_id: item
+                            .get("tool_use_id")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or_default()
+                            .to_string(),
+                        outcome: if is_err { Outcome::Failure } else { Outcome::Success },
+                    };
+                    return Some(());
+                }
+            }
+            ev.kind = EventKind::PromptSubmitted;
+            Some(())
+        }
+        "assistant" => {
+            let msg = v.get("message")?;
+            let arr = msg.get("content")?.as_array()?;
+            if let Some(call) = arr.iter().find(|x| {
+                x.get("type").and_then(|t| t.as_str()) == Some("tool_use")
+            }) {
+                ev.kind = EventKind::ToolStarted {
+                    tool_call_id: call
+                        .get("id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                };
+                return Some(());
+            }
+            if msg.get("stop_reason").and_then(|x| x.as_str()) == Some("end_turn") {
+                ev.kind = EventKind::TurnFinished;
+                return Some(());
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn map_codex(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
+    let ty = v.get("type")?.as_str()?;
+    let payload = v.get("payload")?;
+    match ty {
+        "event_msg" => match payload.get("type")?.as_str()? {
+            "user_message" => ev.kind = EventKind::PromptSubmitted,
+            "task_complete" => ev.kind = EventKind::TurnFinished,
+            _ => return None,
+        },
+        "response_item" => match payload.get("type")?.as_str()? {
+            "function_call" => {
+                ev.kind = EventKind::ToolStarted {
+                    tool_call_id: payload
+                        .get("call_id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                }
+            }
+            "function_call_output" => {
+                ev.kind = EventKind::ToolFinished {
+                    tool_call_id: payload
+                        .get("call_id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    outcome: Outcome::Success,
+                }
+            }
+            _ => return None,
+        },
+        _ => return None,
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn official_status_mapping() {
+        assert_eq!(map_official_status("busy", None), UserStatus::Working);
+        assert_eq!(map_official_status("idle", None), UserStatus::Idle);
+        assert_eq!(
+            map_official_status("waiting", Some("permission prompt")),
+            UserStatus::WaitingUser
+        );
+        assert_eq!(map_official_status("something-new", None), UserStatus::Unknown);
+    }
+
+    #[test]
+    fn parse_official_payload() {
+        let json = r#"[{"pid":1,"cwd":"D:\\x","sessionId":"s1","name":"n","status":"idle"}]"#;
+        let v = parse_claude_agents(json);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].status, UserStatus::Idle);
+        assert_eq!(v[0].session_id, "s1");
+    }
+
+    #[test]
+    fn unknown_json_is_empty() {
+        assert!(parse_claude_agents("not json").is_empty());
+    }
+
+    #[test]
+    fn status_never_defaults_to_idle() {
+        // 空状态必须是 Unknown，不能因为“没事件”就灰
+        assert_eq!(map_official_status("", None), UserStatus::Unknown);
+    }
+}
