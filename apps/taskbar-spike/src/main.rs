@@ -510,6 +510,10 @@ unsafe fn paint(hwnd: HWND) {
 
         let cy = h as f32 / 2.0;
         let r = d_px() as f32 / 2.0;
+        let t_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as f32)
+            .unwrap_or(0.0);
         // 图标：官方品牌 mark（OpenAI / Anthropic Claude），白色 alpha 蒙版
         let icon_px = badge_px();
         let icons = icons_for(icon_px);
@@ -553,16 +557,36 @@ unsafe fn paint(hwnd: HWND) {
                     ((c >> 8) & 0xff) as f32,
                     ((c >> 16) & 0xff) as f32,
                 );
-                let x0 = (cx - r - 2.0).floor() as i32;
-                let x1 = (cx + r + 2.0).ceil() as i32;
-                let y0 = (cy - r - 2.0).floor() as i32;
-                let y1 = (cy + r + 2.0).ceil() as i32;
+                // 动效：绿灯呼吸（1.2s）+ 光晕；红灯闪烁（320ms）；其余静止
+                let (r_eff, alpha, glow) = match li.status {
+                    Status::Working => {
+                        let phase = (t_ms % 1200.0) / 1200.0;
+                        let breathe = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+                        (r * (1.0 + 0.12 * breathe), 1.0, 0.28 * breathe)
+                    }
+                    Status::Failed => {
+                        let on = ((t_ms / 320.0) as i64) % 2 == 0;
+                        (r, if on { 1.0 } else { 0.30 }, 0.0)
+                    }
+                    _ => (r, 1.0, 0.0),
+                };
+                let pad = 4.0 + if glow > 0.0 { 4.0 } else { 0.0 };
+                let x0 = (cx - r_eff - pad).floor() as i32;
+                let x1 = (cx + r_eff + pad).ceil() as i32;
+                let y0 = (cy - r_eff - pad).floor() as i32;
+                let y1 = (cy + r_eff + pad).ceil() as i32;
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let dx = x as f32 + 0.5 - cx;
                         let dy = y as f32 + 0.5 - cy;
                         let dist = (dx * dx + dy * dy).sqrt();
-                        let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
+                        let core = ((r_eff + 0.5 - dist).clamp(0.0, 1.0)) * alpha;
+                        let halo = if glow > 0.0 {
+                            ((r_eff + 5.0 - dist).clamp(0.0, 1.0)) * glow
+                        } else {
+                            0.0
+                        };
+                        let cov = core.max(halo);
                         if cov <= 0.0 {
                             continue;
                         }
@@ -974,6 +998,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             LRESULT(0)
         }
         WM_TIMER => {
+            let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                hwnd,
+                None,
+                None,
+                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                    | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+            );
+            if w.0 == 2 {
+                let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                    hwnd,
+                    None,
+                    None,
+                    windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                        | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+                );
+                return LRESULT(0);
+            }
             if !IsWindow(hwnd).as_bool() {
                 return LRESULT(0);
             }
@@ -1143,7 +1184,8 @@ fn main() {
             }
         }
         install_tray(hwnd);
-        let _ = SetTimer(hwnd, 1, 400, None);
+        let _ = SetTimer(hwnd, 1, 100, None);
+        let _ = SetTimer(hwnd, 2, 33, None); // 动画帧 30fps
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
