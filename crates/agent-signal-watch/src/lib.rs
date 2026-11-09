@@ -134,7 +134,11 @@ impl Watcher {
     /// 一次轮询：官方接口 → JSONL → 合并快照
     pub fn poll(&mut self) -> Vec<SessionView> {
         let official = query_claude_agents();
+        let mut official_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let Some(list) = &official {
+            for v in list {
+                official_ids.insert(v.session_id.clone());
+            }
             self.last_official_ok = true;
             for v in list.iter().cloned() {
                 self.meta
@@ -157,6 +161,15 @@ impl Watcher {
             .collector
             .sessions()
             .into_iter()
+            .filter(|s| {
+                // 官方接口可用时，只展示官方列出的 Claude 会话；
+                // 纯日志里的旧 Claude 会话不再冒出来。
+                if s.identity.provider == Provider::Claude && self.last_official_ok {
+                    official_ids.contains(&s.identity.session_id)
+                } else {
+                    true
+                }
+            })
             .map(|s| {
                 let (name, cwd, pid) = self
                     .meta
