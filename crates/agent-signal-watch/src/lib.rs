@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const TAIL_BYTES: u64 = 256 * 1024;
-const JSONL_MAX_AGE_SECS: u64 = 30 * 60; // 只跟最近 6 小时仍在写的文件
+const JSONL_MAX_AGE_SECS: u64 = 30 * 60;
+const CODEX_MAX_AGE_SECS: u64 = 6 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionView {
@@ -153,6 +154,18 @@ impl Watcher {
             self.last_scan = std::time::Instant::now();
             self.discover_jsonl();
         }
+        eprintln!(
+            "[scan] files={} (claude={}, codex={})",
+            self.files.len(),
+            self.files
+                .iter()
+                .filter(|(_, p)| *p == Provider::Claude)
+                .count(),
+            self.files
+                .iter()
+                .filter(|(_, p)| *p == Provider::Codex)
+                .count()
+        );
         for (p, prov) in self.files.clone() {
             self.tail_file(&p, prov);
         }
@@ -317,11 +330,16 @@ impl Watcher {
                         continue;
                     }
                     let Ok(md) = e.metadata() else { continue };
+                    let max_age = if provider == Provider::Codex {
+                        CODEX_MAX_AGE_SECS
+                    } else {
+                        JSONL_MAX_AGE_SECS
+                    };
                     let fresh = md
                         .modified()
                         .ok()
                         .and_then(|t| t.elapsed().ok())
-                        .map(|d| d.as_secs() <= JSONL_MAX_AGE_SECS)
+                        .map(|d| d.as_secs() <= max_age)
                         .unwrap_or(false);
                     if !fresh {
                         continue;
@@ -343,6 +361,7 @@ impl Watcher {
             .unwrap_or("unknown")
             .to_string();
 
+        let first_read = !self.cursors.contains_key(path);
         if !self.cursors.contains_key(path) {
             self.cursors.insert(
                 path.to_path_buf(),
@@ -374,7 +393,6 @@ impl Watcher {
         if f.take(TAIL_BYTES).read_to_end(&mut buf).is_err() {
             return;
         }
-        let first_read = !self.cursors.contains_key(path);
         let mut data = pending;
         data.extend_from_slice(&buf);
         if first_read {
@@ -391,6 +409,22 @@ impl Watcher {
             run.turn_id = None;
             run.observation_id = format!("jsonl:{}:bootstrap-run", session);
             let _ = self.collector.ingest(&run);
+            if provider == Provider::Codex {
+                let mut prompt = AgentEvent::new(
+                    SessionIdentity {
+                        provider,
+                        device_id: "local".into(),
+                        config_root: "default".into(),
+                        session_id: session.clone(),
+                    },
+                    EventKind::PromptSubmitted,
+                    EventSource::Transcript,
+                );
+                prompt.run_id = Some("log-run".into());
+                prompt.turn_id = Some("log-turn".into());
+                prompt.observation_id = format!("jsonl:{}:bootstrap-prompt", session);
+                let _ = self.collector.ingest(&prompt);
+            }
             self.seq += 1;
             let mut prompt =
                 AgentEvent::new(id, EventKind::PromptSubmitted, EventSource::Transcript);
@@ -517,7 +551,7 @@ fn map_codex(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
             _ => return None,
         },
         "response_item" => match payload.get("type")?.as_str()? {
-            "function_call" => {
+            "function_call" | "custom_tool_call" => {
                 ev.kind = EventKind::ToolStarted {
                     tool_call_id: payload
                         .get("call_id")
@@ -526,7 +560,7 @@ fn map_codex(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
                         .to_string(),
                 }
             }
-            "function_call_output" => {
+            "function_call_output" | "custom_tool_call_output" => {
                 ev.kind = EventKind::ToolFinished {
                     tool_call_id: payload
                         .get("call_id")
