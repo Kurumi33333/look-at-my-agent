@@ -11,6 +11,8 @@
 //! 交付形态：任务栏正上方贴一条深色胶囊（不遮挡任务栏任何按钮），每会话一盏灯；
 //! 悬停出证据卡；左键固定；右键菜单；托盘常驻；全屏/自动隐藏让位；DPI/显示变更重排。
 
+mod watch;
+
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -1022,6 +1024,18 @@ fn create_main_window() -> HWND {
 
 fn main() {
     unsafe {
+        if std::env::var("AS_REAL").is_ok() {
+            let mut w = watch::Watcher::new();
+            let mut col = agent_signal_collector::Collector::new();
+            let _ = w.poll(&mut col);
+            for s in col.sessions() {
+                eprintln!(
+                    "[real] {:?} {} {:?}",
+                    s.identity.provider, s.identity.session_id, s.status
+                );
+            }
+            return;
+        }
         let _ =
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT(-4isize as *mut core::ffi::c_void));
         TASKBAR_MSG.with(|v| v.set(RegisterWindowMessageW(w!("TaskbarCreated"))));

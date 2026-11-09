@@ -312,6 +312,7 @@ dependencies = [
  "agent-signal-collector",
  "agent-signal-core",
  "image",
+ "serde_json",
  "windows",
 ]
 
