@@ -96,7 +96,7 @@ fn seed_lights() -> Vec<Light> {
     vec![
         Light {
             provider: "Codex",
-            mark: "X",
+            mark: "codex",
             project: "agent-core",
             session_short: "874b…10d5",
             status: Status::Working,
@@ -106,7 +106,7 @@ fn seed_lights() -> Vec<Light> {
         },
         Light {
             provider: "Claude",
-            mark: "C",
+            mark: "claude",
             project: "knowledge-base",
             session_short: "5b9e…a307",
             status: Status::Waiting,
@@ -145,7 +145,7 @@ fn gap_px() -> i32 {
     sc(6)
 }
 fn badge_px() -> i32 {
-    sc(14)
+    sc(16)
 }
 fn entry_gap_px() -> i32 {
     sc(12)
@@ -366,6 +366,34 @@ fn reposition(hwnd: HWND) {
         let _ = InvalidateRect(hwnd, None, true);
     }
 }
+// ------------------------------------------------------------------ 图标（官方品牌 mark）
+thread_local! {
+    static ICON_CACHE: std::cell::RefCell<Option<(i32, Vec<Vec<u8>>)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn icons_for(px: i32) -> Vec<Vec<u8>> {
+    if let Some((cached_px, data)) = ICON_CACHE.with(|c| c.borrow().clone()) {
+        if cached_px == px {
+            return data;
+        }
+    }
+    let decode = |bytes: &[u8]| -> Vec<u8> {
+        let img = image::load_from_memory(bytes).expect("embedded icon");
+        let resized = image::imageops::resize(
+            &img.to_rgba8(),
+            px as u32,
+            px as u32,
+            image::imageops::FilterType::Lanczos3,
+        );
+        resized.into_raw()
+    };
+    let data = vec![
+        decode(include_bytes!("../assets/codex.png")),
+        decode(include_bytes!("../assets/claude.png")),
+    ];
+    ICON_CACHE.with(|c| *c.borrow_mut() = Some((px, data.clone())));
+    data
+}
 // ------------------------------------------------------------------ 绘制
 /// 只画圆点：无底板、无描边、无文字。
 /// 圆边用「与任务栏底色混合」的方式做抗锯齿，避免色键抠像留下黑边。
@@ -407,56 +435,39 @@ unsafe fn paint(hwnd: HWND) {
 
         let cy = h as f32 / 2.0;
         let r = d_px() as f32 / 2.0;
-        // 图标：深色圆角方块 + 白色字母（Codex=X / Claude=C）
-        let mut font = CreateFontW(-sc(9), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI"));
-        if font.is_invalid() {
-            font = CreateFontW(
-                -sc(9),
-                0,
-                0,
-                0,
-                600,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                5,
-                0,
-                w!("Microsoft YaHei UI"),
-            );
-        }
-        let old_font = SelectObject(dc, font);
-        SetBkMode(dc, BACKGROUND_MODE(1));
+        // 图标：官方品牌 mark（OpenAI / Anthropic Claude），白色 alpha 蒙版
+        let icon_px = badge_px();
+        let icons = icons_for(icon_px);
         LIGHTS.with(|lights| {
             let lights = lights.borrow();
             for (i, li) in lights.iter().enumerate() {
                 let bx = badge_x(i);
-                let by = (h - badge_px()) / 2;
-                let badge = CreateSolidBrush(rgb(58, 65, 82));
-                let ob = SelectObject(dc, badge);
-                let bg = windows::Win32::Graphics::Gdi::RoundRect(
-                    dc,
-                    bx,
-                    by,
-                    bx + badge_px(),
-                    by + badge_px(),
-                    sc(4),
-                    sc(4),
-                );
-                let _ = bg;
-                SelectObject(dc, ob);
-                let _ = DeleteObject(badge);
-                SetTextColor(dc, rgb(236, 240, 248));
-                let letter: Vec<u16> = li.mark.encode_utf16().collect();
-                let tw = sc(3);
-                let _ = TextOutW(dc, bx + badge_px() / 2 - tw, by + sc(2), &letter);
+                let by = (h - icon_px) / 2;
+                let idx = if li.mark == "claude" { 1 } else { 0 };
+                let rgba = &icons[idx];
+                for y in 0..icon_px {
+                    for x in 0..icon_px {
+                        let a = rgba[((y * icon_px + x) * 4 + 3) as usize] as f32 / 255.0;
+                        if a <= 0.0 {
+                            continue;
+                        }
+                        let mix = |fg: u8, bg: u8| -> u8 {
+                            (fg as f32 * a + bg as f32 * (1.0 - a)).round() as u8
+                        };
+                        let col = rgb(mix(255, matte.0), mix(255, matte.1), mix(255, matte.2));
+                        let brush = CreateSolidBrush(col);
+                        let rect = RECT {
+                            left: bx + x,
+                            top: by + y,
+                            right: bx + x + 1,
+                            bottom: by + y + 1,
+                        };
+                        let _ = FillRect(dc, &rect, brush);
+                        let _ = DeleteObject(brush);
+                    }
+                }
             }
         });
-        SelectObject(dc, old_font);
-        let _ = DeleteObject(font);
-
         LIGHTS.with(|lights| {
             let lights = lights.borrow();
             for (i, li) in lights.iter().enumerate() {
