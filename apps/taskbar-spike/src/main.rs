@@ -869,16 +869,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_MOUSEMOVE => {
             let x = (l.0 & 0xffff) as i16 as i32;
             let hit = lamp_at(x);
-            eprintln!("[dbg] move x={} hit={:?}", x, hit);
             if HOVER.with(|v| v.get()) != hit {
                 HOVER.with(|v| v.set(hit));
                 match hit {
                     Some(i) => show_flyout(hwnd, i),
-                    None => {
-                        if PINNED.with(|p| p.get()).is_none() {
-                            hide_flyout()
-                        }
-                    }
+                    None => hide_flyout(),
                 }
                 let _ = InvalidateRect(hwnd, None, true);
             }
@@ -887,7 +882,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_LBUTTONUP => {
             let x = (l.0 & 0xffff) as i16 as i32;
             if let Some(i) = lamp_at(x) {
-                PINNED.with(|p| p.set(Some(i)));
                 show_flyout(hwnd, i);
             }
             LRESULT(0)
@@ -907,6 +901,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             }
             if advance_live() {
                 let _ = InvalidateRect(hwnd, None, true);
+            }
+            // 鼠标离开灯条/卡片 → 自动收起（防止卡片卡在屏幕上）
+            {
+                let p = cursor_point();
+                let mut sr = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut sr);
+                let over_strip = p.x >= sr.left - 2
+                    && p.x <= sr.right + 2
+                    && p.y >= sr.top - 2
+                    && p.y <= sr.bottom + 2;
+                let mut over_tip = false;
+                if let Some(t) = FLYOUT.with(|v| v.get()) {
+                    if !t.is_invalid() {
+                        let mut tr = RECT::default();
+                        if GetWindowRect(t, &mut tr).is_ok() {
+                            over_tip = p.x >= tr.left
+                                && p.x <= tr.right
+                                && p.y >= tr.top
+                                && p.y <= tr.bottom;
+                        }
+                    }
+                }
+                if !over_strip && !over_tip {
+                    hide_flyout();
+                    HOVER.with(|v| v.set(None));
+                }
             }
             let mut want_hide = foreground_fullscreen();
             if !want_hide {
