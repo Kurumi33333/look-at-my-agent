@@ -16,13 +16,14 @@ use windows::{
     Win32::{
         Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, CreateFontW,
-            CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint,
-            ExtTextOutW, FillRect, GetDC, GetMonitorInfoW, GetPixel, GetStockObject, GetSysColor,
-            GetTextExtentPoint32W, InvalidateRect, MonitorFromWindow, Rectangle, ReleaseDC,
-            SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TextOutW, BACKGROUND_MODE,
-            BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_USAGE, ETO_CLIPPED, HDC, MONITORINFO,
-            NULL_BRUSH, PAINTSTRUCT, PEN_STYLE, SYS_COLOR_INDEX,
+            BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
+            CreateFontIndirectW, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush,
+            DeleteDC, DeleteObject, EndPaint, ExtTextOutW, FillRect, GetDC, GetMonitorInfoW,
+            GetPixel, GetStockObject, GetSysColor, GetTextExtentPoint32W, InvalidateRect,
+            MonitorFromWindow, Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+            SetWindowRgn, TextOutW, BACKGROUND_MODE, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+            DIB_USAGE, ETO_CLIPPED, HDC, MONITORINFO, NULL_BRUSH, PAINTSTRUCT, PEN_STYLE, SRCCOPY,
+            SYS_COLOR_INDEX,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -42,9 +43,9 @@ use windows::{
                 MENU_ITEM_FLAGS, MF_BYPOSITION, MF_SEPARATOR, MF_STRING, MSG, NONCLIENTMETRICSW,
                 SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWDEFAULT,
                 TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WM_APP, WM_CLOSE,
-                WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-                WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -401,10 +402,15 @@ fn icons_for(px: i32) -> Vec<Vec<u8>> {
 /// 圆边用「与任务栏底色混合」的方式做抗锯齿，避免色键抠像留下黑边。
 unsafe fn paint(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
-    let dc = BeginPaint(hwnd, &mut ps);
+    let hdc = BeginPaint(hwnd, &mut ps);
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
     let (w, h) = (rc.right, rc.bottom);
+    // 双缓冲：先画到内存 DC，最后一次 BitBlt，避免闪烁
+    let mem = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w.max(1), h.max(1));
+    let old_bmp = SelectObject(mem, bmp);
+    let dc = mem;
     if w > 0 && h > 0 {
         // 整窗先刷色键（透明）
         let key = CreateSolidBrush(COLORKEY);
@@ -513,6 +519,10 @@ unsafe fn paint(hwnd: HWND) {
             }
         });
     }
+    let _ = BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old_bmp);
+    let _ = DeleteObject(bmp);
+    let _ = DeleteDC(mem);
     let _ = EndPaint(hwnd, &ps);
 }
 // ------------------------------------------------------------------ 悬停卡
@@ -865,6 +875,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             paint(hwnd);
             LRESULT(0)
         }
+        WM_ERASEBKGND => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
         WM_MOUSEMOVE => {
             let x = (l.0 & 0xffff) as i16 as i32;
@@ -928,28 +939,27 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                     HOVER.with(|v| v.set(None));
                 }
             }
-            let mut want_hide = foreground_fullscreen();
-            if !want_hide {
-                if let Some(t) = taskbar_rect() {
-                    if taskbar_autohide() {
-                        let p = cursor_point();
-                        let over =
-                            p.x >= t.left - 2 && p.x <= t.right + 2 && p.y >= t.top - pill_h() - 6;
-                        if !over && PINNED.with(|v| v.get()).is_none() {
-                            want_hide = true;
-                        }
-                    }
+            let want_hide = foreground_fullscreen()
+                || taskbar_autohide() && {
+                    let p = cursor_point();
+                    taskbar_rect()
+                        .map(|t| {
+                            !(p.x >= t.left - 2
+                                && p.x <= t.right + 2
+                                && p.y >= t.top - pill_h() - 6)
+                        })
+                        .unwrap_or(true)
+                };
+            let hidden = HIDDEN.with(|v| v.get());
+            if want_hide != hidden {
+                HIDDEN.with(|v| v.set(want_hide));
+                if want_hide {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    hide_flyout();
                 } else {
-                    want_hide = true;
+                    let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
+                    reposition(hwnd);
                 }
-            }
-            if want_hide && !HIDDEN.with(|v| v.get()) {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                hide_flyout();
-                HIDDEN.with(|v| v.set(true));
-            } else if !want_hide && HIDDEN.with(|v| v.get()) {
-                HIDDEN.with(|v| v.set(false));
-                reposition(hwnd);
             }
             LRESULT(0)
         }
