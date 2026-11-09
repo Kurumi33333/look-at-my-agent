@@ -83,6 +83,7 @@ impl Status {
 
 struct Light {
     provider: &'static str,
+    mark: &'static str,
     project: &'static str,
     session_short: &'static str,
     status: Status,
@@ -95,8 +96,9 @@ fn seed_lights() -> Vec<Light> {
     vec![
         Light {
             provider: "Codex",
-            project: "signal-ui",
-            session_short: "3f8a…20e1",
+            mark: "X",
+            project: "agent-core",
+            session_short: "874b…10d5",
             status: Status::Working,
             evidence: "Hook + Transcript：当前回合工具开始事件",
             ago: "刚刚",
@@ -104,6 +106,7 @@ fn seed_lights() -> Vec<Light> {
         },
         Light {
             provider: "Claude",
+            mark: "C",
             project: "knowledge-base",
             session_short: "5b9e…a307",
             status: Status::Waiting,
@@ -111,36 +114,8 @@ fn seed_lights() -> Vec<Light> {
             ago: "2 分钟前",
             stale: false,
         },
-        Light {
-            provider: "Codex",
-            project: "payment-api",
-            session_short: "9a41…c8b0",
-            status: Status::Failed,
-            evidence: "Hook TurnFailed：当前回合以明确错误终止",
-            ago: "1 分钟前",
-            stale: false,
-        },
-        Light {
-            provider: "Codex",
-            project: "agent-core",
-            session_short: "874b…10d5",
-            status: Status::Idle,
-            evidence: "Transcript TurnFinished：回合已明确结束",
-            ago: "7 分钟前",
-            stale: false,
-        },
-        Light {
-            provider: "Claude",
-            project: "docs-site",
-            session_short: "c02d…77f4",
-            status: Status::Unknown,
-            evidence: "证据过期：来源冲突，暂不可判定",
-            ago: "5 分钟前",
-            stale: true,
-        },
     ]
 }
-
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF(((b as u32) << 16) | ((g as u32) << 8) | (r as u32))
 }
@@ -167,16 +142,28 @@ fn pill_h() -> i32 {
 }
 
 fn gap_px() -> i32 {
-    sc(8)
+    sc(6)
 }
-fn pitch_px() -> i32 {
-    d_px() + gap_px()
+fn badge_px() -> i32 {
+    sc(14)
 }
+fn entry_gap_px() -> i32 {
+    sc(12)
+}
+/// 每个条目 = [图标][间隔][状态灯]
+fn entry_w() -> i32 {
+    badge_px() + gap_px() + d_px() + entry_gap_px()
+}
+/// 状态灯中心（悬停命中点）
 fn lamp_x(i: usize) -> i32 {
-    pad_px() + (i as i32) * pitch_px() + d_px() / 2
+    pad_px() + (i as i32) * entry_w() + badge_px() + gap_px() + d_px() / 2
+}
+/// 图标左边缘
+fn badge_x(i: usize) -> i32 {
+    pad_px() + (i as i32) * entry_w()
 }
 fn window_w(n: usize) -> i32 {
-    pad_px() * 2 + d_px() + ((n.max(1) - 1) as i32) * pitch_px()
+    pad_px() * 2 + (n.max(1) as i32) * entry_w() - entry_gap_px()
 }
 fn set_scale_from_taskbar_h(h: i32) {
     let pct = ((h as f32 / 48.0) * 100.0).round() as i32;
@@ -250,9 +237,6 @@ fn advance_live() -> bool {
         0 => vec![
             demo_event("s1", Provider::Codex, EventKind::PromptSubmitted, "s1-p"),
             demo_event("s2", Provider::Claude, EventKind::PromptSubmitted, "s2-p"),
-            demo_event("s3", Provider::Codex, EventKind::PromptSubmitted, "s3-p"),
-            demo_event("s4", Provider::Codex, EventKind::PromptSubmitted, "s4-p"),
-            demo_event("s5", Provider::Claude, EventKind::PromptSubmitted, "s5-p"),
         ],
         1 => vec![
             demo_event(
@@ -279,18 +263,6 @@ fn advance_live() -> bool {
                 },
                 "s2-r2",
             ),
-        ],
-        2 => vec![
-            demo_event(
-                "s3",
-                Provider::Codex,
-                EventKind::TurnFailed {
-                    reason: "API error".into(),
-                },
-                "s3-f",
-            ),
-            demo_event("s4", Provider::Codex, EventKind::TurnFinished, "s4-fin"),
-            demo_event("s5", Provider::Claude, EventKind::EvidenceExpired, "s5-x"),
         ],
         _ => Vec::new(),
     };
@@ -435,6 +407,56 @@ unsafe fn paint(hwnd: HWND) {
 
         let cy = h as f32 / 2.0;
         let r = d_px() as f32 / 2.0;
+        // 图标：深色圆角方块 + 白色字母（Codex=X / Claude=C）
+        let mut font = CreateFontW(-sc(9), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI"));
+        if font.is_invalid() {
+            font = CreateFontW(
+                -sc(9),
+                0,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                w!("Microsoft YaHei UI"),
+            );
+        }
+        let old_font = SelectObject(dc, font);
+        SetBkMode(dc, BACKGROUND_MODE(1));
+        LIGHTS.with(|lights| {
+            let lights = lights.borrow();
+            for (i, li) in lights.iter().enumerate() {
+                let bx = badge_x(i);
+                let by = (h - badge_px()) / 2;
+                let badge = CreateSolidBrush(rgb(58, 65, 82));
+                let ob = SelectObject(dc, badge);
+                let bg = windows::Win32::Graphics::Gdi::RoundRect(
+                    dc,
+                    bx,
+                    by,
+                    bx + badge_px(),
+                    by + badge_px(),
+                    sc(4),
+                    sc(4),
+                );
+                let _ = bg;
+                SelectObject(dc, ob);
+                let _ = DeleteObject(badge);
+                SetTextColor(dc, rgb(236, 240, 248));
+                let letter: Vec<u16> = li.mark.encode_utf16().collect();
+                let tw = sc(3);
+                let _ = TextOutW(dc, bx + badge_px() / 2 - tw, by + sc(2), &letter);
+            }
+        });
+        SelectObject(dc, old_font);
+        let _ = DeleteObject(font);
+
         LIGHTS.with(|lights| {
             let lights = lights.borrow();
             for (i, li) in lights.iter().enumerate() {
