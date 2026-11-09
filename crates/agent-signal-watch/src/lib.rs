@@ -8,7 +8,9 @@
 //! 规则：没有明确结束证据就不判 Idle；证据不足保持 Unknown。
 
 use agent_signal_collector::Collector;
-use agent_signal_core::{AgentEvent, EventKind, EventSource, Outcome, Provider, SessionIdentity, UserStatus};
+use agent_signal_core::{
+    AgentEvent, EventKind, EventSource, Outcome, Provider, SessionIdentity, UserStatus,
+};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -68,10 +70,8 @@ pub fn parse_claude_agents(json: &str) -> Vec<SessionView> {
     list.into_iter()
         .filter_map(|a| {
             let session_id = a.sessionId?;
-            let status = map_official_status(
-                a.status.as_deref().unwrap_or(""),
-                a.waitingFor.as_deref(),
-            );
+            let status =
+                map_official_status(a.status.as_deref().unwrap_or(""), a.waitingFor.as_deref());
             Some(SessionView {
                 provider: Provider::Claude,
                 session_id,
@@ -111,6 +111,8 @@ struct Cursor {
 pub struct Watcher {
     collector: Collector,
     cursors: HashMap<PathBuf, Cursor>,
+    files: Vec<(PathBuf, Provider)>,
+    last_scan: std::time::Instant,
     meta: HashMap<String, (String, String, Option<u32>)>, // session -> (name, cwd, pid)
     seq: u64,
     last_official_ok: bool,
@@ -121,6 +123,8 @@ impl Watcher {
         Self {
             collector: Collector::new(),
             cursors: HashMap::new(),
+            files: Vec::new(),
+            last_scan: std::time::Instant::now() - std::time::Duration::from_secs(120),
             meta: HashMap::new(),
             seq: 0,
             last_official_ok: false,
@@ -133,17 +137,21 @@ impl Watcher {
         if let Some(list) = &official {
             self.last_official_ok = true;
             for v in list.iter().cloned() {
-                self.meta.insert(
-                    v.session_id.clone(),
-                    (v.name.clone(), v.cwd.clone(), v.pid),
-                );
+                self.meta
+                    .insert(v.session_id.clone(), (v.name.clone(), v.cwd.clone(), v.pid));
                 self.push_official(v);
             }
         } else {
             self.last_official_ok = false;
         }
 
-        self.scan_jsonl();
+        if self.last_scan.elapsed().as_secs() >= 60 {
+            self.last_scan = std::time::Instant::now();
+            self.discover_jsonl();
+        }
+        for (p, prov) in self.files.clone() {
+            self.tail_file(&p, prov);
+        }
 
         let mut out: Vec<SessionView> = self
             .collector
@@ -199,72 +207,93 @@ impl Watcher {
         };
         match v.status {
             UserStatus::Working => {
-                let _ = self.collector.ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
-                let _ = self.collector.ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
-                let _ = self.collector.ingest(
-                    &ev(
-                        EventKind::ToolStarted {
-                            tool_call_id: "official-busy".into(),
-                        },
-                        "t",
-                        EventSource::Hook,
-                    ),
-                );
+                let _ = self
+                    .collector
+                    .ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
+                let _ =
+                    self.collector
+                        .ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(
+                    EventKind::ToolStarted {
+                        tool_call_id: "official-busy".into(),
+                    },
+                    "t",
+                    EventSource::Hook,
+                ));
             }
             UserStatus::Idle => {
-                let _ = self.collector.ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
-                let _ = self.collector.ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
-                let _ = self.collector.ingest(&ev(EventKind::TurnFinished, "fin", EventSource::Transcript));
+                let _ = self
+                    .collector
+                    .ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
+                let _ =
+                    self.collector
+                        .ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(
+                    EventKind::TurnFinished,
+                    "fin",
+                    EventSource::Transcript,
+                ));
             }
             UserStatus::WaitingUser => {
-                let _ = self.collector.ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
-                let _ = self.collector.ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
-                let _ = self.collector.ingest(
-                    &ev(
-                        EventKind::PermissionRequested {
-                            request_id: "official".into(),
-                        },
-                        "pr",
-                        EventSource::Hook,
-                    ),
-                );
-                let _ = self.collector.ingest(
-                    &ev(
-                        EventKind::PermissionConfirmed {
-                            request_id: "official".into(),
-                        },
-                        "pc",
-                        EventSource::Hook,
-                    ),
-                );
+                let _ = self
+                    .collector
+                    .ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
+                let _ =
+                    self.collector
+                        .ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(
+                    EventKind::PermissionRequested {
+                        request_id: "official".into(),
+                    },
+                    "pr",
+                    EventSource::Hook,
+                ));
+                let _ = self.collector.ingest(&ev(
+                    EventKind::PermissionConfirmed {
+                        request_id: "official".into(),
+                    },
+                    "pc",
+                    EventSource::Hook,
+                ));
             }
             UserStatus::Failed => {
-                let _ = self.collector.ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
-                let _ = self.collector.ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
-                let _ = self.collector.ingest(
-                    &ev(
-                        EventKind::TurnFailed {
-                            reason: "official: failed".into(),
-                        },
-                        "fail",
-                        EventSource::Hook,
-                    ),
-                );
+                let _ = self
+                    .collector
+                    .ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
+                let _ =
+                    self.collector
+                        .ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(
+                    EventKind::TurnFailed {
+                        reason: "official: failed".into(),
+                    },
+                    "fail",
+                    EventSource::Hook,
+                ));
             }
             _ => {}
         }
     }
 
-    fn scan_jsonl(&mut self) {
+    fn discover_jsonl(&mut self) {
+        self.files.clear();
         let home = std::env::var("USERPROFILE").unwrap_or_default();
         let roots = [
-            (PathBuf::from(&home).join(".claude/projects"), Provider::Claude),
-            (PathBuf::from(&home).join(".codex/sessions"), Provider::Codex),
+            (
+                PathBuf::from(&home).join(".claude/projects"),
+                Provider::Claude,
+            ),
+            (
+                PathBuf::from(&home).join(".codex/sessions"),
+                Provider::Codex,
+            ),
         ];
         for (root, provider) in roots {
             let mut stack = vec![root];
             while let Some(dir) = stack.pop() {
-                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
                 for e in entries.flatten() {
                     let p = e.path();
                     if p.is_dir() {
@@ -284,14 +313,16 @@ impl Watcher {
                     if !fresh {
                         continue;
                     }
-                    self.tail_file(&p, provider);
+                    self.files.push((p.clone(), provider));
                 }
             }
         }
     }
 
     fn tail_file(&mut self, path: &Path, provider: Provider) {
-        let Ok(md) = std::fs::metadata(path) else { return };
+        let Ok(md) = std::fs::metadata(path) else {
+            return;
+        };
         let len = md.len();
         let session = path
             .file_stem()
@@ -320,7 +351,9 @@ impl Watcher {
         if len == offset {
             return;
         }
-        let Ok(mut f) = std::fs::File::open(path) else { return };
+        let Ok(mut f) = std::fs::File::open(path) else {
+            return;
+        };
         if f.seek(SeekFrom::Start(offset)).is_err() {
             return;
         }
@@ -339,13 +372,15 @@ impl Watcher {
                 session_id: session.clone(),
             };
             self.seq += 1;
-            let mut run = AgentEvent::new(id.clone(), EventKind::RunStarted, EventSource::Transcript);
+            let mut run =
+                AgentEvent::new(id.clone(), EventKind::RunStarted, EventSource::Transcript);
             run.run_id = Some("log-run".into());
             run.turn_id = Some("log-turn".into());
             run.observation_id = format!("jsonl:{}:bootstrap-run", session);
             let _ = self.collector.ingest(&run);
             self.seq += 1;
-            let mut prompt = AgentEvent::new(id, EventKind::PromptSubmitted, EventSource::Transcript);
+            let mut prompt =
+                AgentEvent::new(id, EventKind::PromptSubmitted, EventSource::Transcript);
             prompt.run_id = Some("log-run".into());
             prompt.turn_id = Some("log-turn".into());
             prompt.observation_id = format!("jsonl:{}:bootstrap-prompt", session);
@@ -364,7 +399,11 @@ impl Watcher {
                 }
             }
         }
-        let rest = if consumed < data.len() { data[consumed..].to_vec() } else { Vec::new() };
+        let rest = if consumed < data.len() {
+            data[consumed..].to_vec()
+        } else {
+            Vec::new()
+        };
         if let Some(c) = self.cursors.get_mut(path) {
             c.offset = offset + consumed as u64;
             c.pending = rest;
@@ -403,9 +442,10 @@ fn map_claude(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
         "user" => {
             let content = v.get("message")?.get("content")?;
             if let Some(arr) = content.as_array() {
-                if let Some(item) = arr.iter().find(|x| {
-                    x.get("type").and_then(|t| t.as_str()) == Some("tool_result")
-                }) {
+                if let Some(item) = arr
+                    .iter()
+                    .find(|x| x.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
+                {
                     let is_err = item
                         .get("is_error")
                         .and_then(|x| x.as_bool())
@@ -416,7 +456,11 @@ fn map_claude(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
                             .and_then(|x| x.as_str())
                             .unwrap_or_default()
                             .to_string(),
-                        outcome: if is_err { Outcome::Failure } else { Outcome::Success },
+                        outcome: if is_err {
+                            Outcome::Failure
+                        } else {
+                            Outcome::Success
+                        },
                     };
                     return Some(());
                 }
@@ -427,9 +471,10 @@ fn map_claude(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
         "assistant" => {
             let msg = v.get("message")?;
             let arr = msg.get("content")?.as_array()?;
-            if let Some(call) = arr.iter().find(|x| {
-                x.get("type").and_then(|t| t.as_str()) == Some("tool_use")
-            }) {
+            if let Some(call) = arr
+                .iter()
+                .find(|x| x.get("type").and_then(|t| t.as_str()) == Some("tool_use"))
+            {
                 ev.kind = EventKind::ToolStarted {
                     tool_call_id: call
                         .get("id")
@@ -497,7 +542,10 @@ mod tests {
             map_official_status("waiting", Some("permission prompt")),
             UserStatus::WaitingUser
         );
-        assert_eq!(map_official_status("something-new", None), UserStatus::Unknown);
+        assert_eq!(
+            map_official_status("something-new", None),
+            UserStatus::Unknown
+        );
     }
 
     #[test]

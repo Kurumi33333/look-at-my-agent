@@ -11,6 +11,9 @@
 //! 交付形态：任务栏正上方贴一条深色胶囊（不遮挡任务栏任何按钮），每会话一盏灯；
 //! 悬停出证据卡；左键固定；右键菜单；托盘常驻；全屏/自动隐藏让位；DPI/显示变更重排。
 
+use agent_signal_core::{Provider as CoreProvider, UserStatus};
+use agent_signal_watch::Watcher;
+
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -82,39 +85,48 @@ impl Status {
     fn unknown(self) -> bool {
         self == Status::Unknown
     }
+    fn from(u: UserStatus) -> Self {
+        match u {
+            UserStatus::Working => Status::Working,
+            UserStatus::WaitingUser => Status::Waiting,
+            UserStatus::Failed => Status::Failed,
+            UserStatus::Idle => Status::Idle,
+            _ => Status::Unknown,
+        }
+    }
 }
 
 struct Light {
-    provider: &'static str,
-    mark: &'static str,
-    project: &'static str,
-    session_short: &'static str,
+    provider: String,
+    mark: String,
+    project: String,
+    session_short: String,
     status: Status,
-    evidence: &'static str,
-    ago: &'static str,
+    evidence: String,
+    ago: String,
     stale: bool,
 }
 
 fn seed_lights() -> Vec<Light> {
     vec![
         Light {
-            provider: "Codex",
-            mark: "codex",
-            project: "agent-core",
-            session_short: "874b…10d5",
+            provider: "Codex".into(),
+            mark: "codex".into(),
+            project: "agent-core".into(),
+            session_short: "874b…10d5".into(),
             status: Status::Working,
-            evidence: "Hook + Transcript：当前回合工具开始事件",
-            ago: "刚刚",
+            evidence: "Hook + Transcript：当前回合工具开始事件".into(),
+            ago: "刚刚".into(),
             stale: false,
         },
         Light {
-            provider: "Claude",
-            mark: "claude",
-            project: "knowledge-base",
-            session_short: "5b9e…a307",
+            provider: "Claude".into(),
+            mark: "claude".into(),
+            project: "knowledge-base".into(),
+            session_short: "5b9e…a307".into(),
             status: Status::Waiting,
-            evidence: "Hook PermissionRequest：已确认等待人工处理",
-            ago: "2 分钟前",
+            evidence: "Hook PermissionRequest：已确认等待人工处理".into(),
+            ago: "2 分钟前".into(),
             stale: false,
         },
     ]
@@ -175,6 +187,8 @@ fn set_scale_from_taskbar_h(h: i32) {
 
 thread_local! {
     static LIGHTS: std::cell::RefCell<Vec<Light>> = std::cell::RefCell::new(seed_lights());
+    static WATCHER: std::cell::RefCell<Option<Watcher>> = const { std::cell::RefCell::new(None) };
+    static LAST_POLL: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
     static HOVER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static PINNED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static FLYOUT: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
@@ -218,6 +232,59 @@ fn demo_event(
 }
 
 /// 每 1.5s 推进一步演示脚本；返回是否推进
+fn refresh_from_watch() -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    if now.saturating_sub(LAST_POLL.with(|v| v.get())) < 2000 {
+        return false;
+    }
+    LAST_POLL.with(|v| v.set(now));
+    let views = WATCHER.with(|w| {
+        let mut slot = w.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(Watcher::new());
+        }
+        slot.as_mut().unwrap().poll()
+    });
+    if views.is_empty() {
+        return false;
+    }
+    let lights: Vec<Light> = views
+        .into_iter()
+        .take(5)
+        .map(|v| {
+            let project = std::path::Path::new(&v.cwd)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("session")
+                .to_string();
+            let s = &v.session_id;
+            let short = if s.len() > 12 {
+                format!("{}…{}", &s[..4], &s[s.len() - 4..])
+            } else {
+                s.clone()
+            };
+            Light {
+                provider: format!("{:?}", v.provider),
+                mark: if v.provider == CoreProvider::Claude {
+                    "claude".into()
+                } else {
+                    "codex".into()
+                },
+                project,
+                session_short: short,
+                status: Status::from(v.status),
+                evidence: v.evidence,
+                ago: String::new(),
+                stale: false,
+            }
+        })
+        .collect();
+    LIGHTS.with(|l| *l.borrow_mut() = lights);
+    true
+}
 fn advance_live() -> bool {
     use agent_signal_core::{EventKind, Provider};
     let now = std::time::SystemTime::now()
@@ -707,7 +774,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     SetTextColor(dc, rgb(96, 106, 122));
                     let max_px = cw - pad * 2;
                     let mut y = sc(66);
-                    for line in wrap_px(dc, li.evidence, max_px, 2) {
+                    for line in wrap_px(dc, &li.evidence, max_px, 2) {
                         let lv: Vec<u16> = line.encode_utf16().collect();
                         let _ = TextOutW(dc, pad, y, &lv);
                         y += sc(15);
@@ -910,7 +977,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             if !IsWindow(hwnd).as_bool() {
                 return LRESULT(0);
             }
-            if advance_live() {
+            if refresh_from_watch() {
                 let _ = InvalidateRect(hwnd, None, true);
             }
             // 鼠标离开灯条/卡片 → 自动收起（防止卡片卡在屏幕上）
