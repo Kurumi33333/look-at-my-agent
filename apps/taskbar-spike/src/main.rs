@@ -19,10 +19,10 @@ use windows::{
             BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, CreateFontW,
             CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint,
             ExtTextOutW, FillRect, GetDC, GetMonitorInfoW, GetPixel, GetStockObject, GetSysColor,
-            GetTextExtentPoint32W, InvalidateRect, MonitorFromWindow, ReleaseDC, SelectObject,
-            SetBkMode, SetTextColor, SetWindowRgn, TextOutW, BACKGROUND_MODE, BITMAPINFO,
-            BITMAPINFOHEADER, BLENDFUNCTION, DIB_USAGE, ETO_CLIPPED, HDC, MONITORINFO, NULL_BRUSH,
-            PAINTSTRUCT, PEN_STYLE, SYS_COLOR_INDEX,
+            GetTextExtentPoint32W, InvalidateRect, MonitorFromWindow, Rectangle, ReleaseDC,
+            SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TextOutW, BACKGROUND_MODE,
+            BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_USAGE, ETO_CLIPPED, HDC, MONITORINFO,
+            NULL_BRUSH, PAINTSTRUCT, PEN_STYLE, SYS_COLOR_INDEX,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -616,13 +616,13 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         // 白底 + 1px 边
         let bg = CreateSolidBrush(rgb(255, 255, 255));
         let o = SelectObject(dc, bg);
-        let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, cw, ch, sc(12), sc(12));
+        let _ = Rectangle(dc, 0, 0, cw, ch);
         SelectObject(dc, o);
         let _ = DeleteObject(bg);
         let pen = CreatePen(PEN_STYLE(0), 1, COLORREF(GetSysColor(SYS_COLOR_INDEX(16))));
         let op = SelectObject(dc, pen);
         let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, cw, ch, sc(12), sc(12));
+        let _ = Rectangle(dc, 0, 0, cw, ch);
         SelectObject(dc, ob);
         SelectObject(dc, op);
         let _ = DeleteObject(pen);
