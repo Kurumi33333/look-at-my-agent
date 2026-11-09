@@ -195,6 +195,130 @@ thread_local! {
     static PARENTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+// ------------------------------------------------------------------ 实时数据（Collector → 灯）
+//
+// 演示脚本用真实的事件模型驱动 5 个会话：PromptSubmitted → ToolStarted → TurnFailed /
+// PermissionConfirmed / TurnFinished，状态由 core 的 Reducer 计算，UI 只读快照。
+thread_local! {
+    static COLLECTOR: std::cell::RefCell<agent_signal_collector::Collector> =
+        std::cell::RefCell::new(agent_signal_collector::Collector::new());
+    static STEP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LAST_MS: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
+}
+
+fn demo_event(
+    session: &str,
+    provider: agent_signal_core::Provider,
+    kind: agent_signal_core::EventKind,
+    obs: &str,
+) -> agent_signal_core::AgentEvent {
+    let id = agent_signal_core::SessionIdentity {
+        provider,
+        device_id: "local".into(),
+        config_root: "demo".into(),
+        session_id: session.into(),
+    };
+    let turn = format!("turn-{session}");
+    let mut e = agent_signal_core::AgentEvent::new(id, kind, agent_signal_core::EventSource::Hook)
+        .with_run("run-1")
+        .with_turn(&turn)
+        .with_observation(obs);
+    e.received_at_ms = obs.len() as i64;
+    e
+}
+
+/// 每 1.5s 推进一步演示脚本；返回是否推进
+fn advance_live() -> bool {
+    use agent_signal_core::{EventKind, Provider};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let last = LAST_MS.with(|v| v.get());
+    if now.saturating_sub(last) < 1500 {
+        return false;
+    }
+    LAST_MS.with(|v| v.set(now));
+
+    let step = STEP.with(|s| {
+        let v = s.get();
+        s.set(v + 1);
+        v
+    });
+
+    let events: Vec<agent_signal_core::AgentEvent> = match step {
+        0 => vec![
+            demo_event("s1", Provider::Codex, EventKind::PromptSubmitted, "s1-p"),
+            demo_event("s2", Provider::Claude, EventKind::PromptSubmitted, "s2-p"),
+            demo_event("s3", Provider::Codex, EventKind::PromptSubmitted, "s3-p"),
+            demo_event("s4", Provider::Codex, EventKind::PromptSubmitted, "s4-p"),
+            demo_event("s5", Provider::Claude, EventKind::PromptSubmitted, "s5-p"),
+        ],
+        1 => vec![
+            demo_event(
+                "s1",
+                Provider::Codex,
+                EventKind::ToolStarted {
+                    tool_call_id: "t1".into(),
+                },
+                "s1-t1",
+            ),
+            demo_event(
+                "s2",
+                Provider::Claude,
+                EventKind::PermissionRequested {
+                    request_id: "p2".into(),
+                },
+                "s2-r1",
+            ),
+            demo_event(
+                "s2",
+                Provider::Claude,
+                EventKind::PermissionConfirmed {
+                    request_id: "p2".into(),
+                },
+                "s2-r2",
+            ),
+        ],
+        2 => vec![
+            demo_event(
+                "s3",
+                Provider::Codex,
+                EventKind::TurnFailed {
+                    reason: "API error".into(),
+                },
+                "s3-f",
+            ),
+            demo_event("s4", Provider::Codex, EventKind::TurnFinished, "s4-fin"),
+            demo_event("s5", Provider::Claude, EventKind::EvidenceExpired, "s5-x"),
+        ],
+        _ => Vec::new(),
+    };
+    eprintln!("[live] step {}", step);
+    COLLECTOR.with(|c| {
+        let mut c = c.borrow_mut();
+        for e in &events {
+            let _ = c.ingest(e);
+        }
+    });
+    // 把 Collector 快照投影到灯
+    let snaps = COLLECTOR.with(|c| c.borrow().sessions());
+    LIGHTS.with(|l| {
+        let mut lights = l.borrow_mut();
+        for (i, li) in lights.iter_mut().enumerate() {
+            if let Some(s) = snaps.get(i) {
+                li.status = match s.status {
+                    agent_signal_core::UserStatus::Working => Status::Working,
+                    agent_signal_core::UserStatus::WaitingUser => Status::Waiting,
+                    agent_signal_core::UserStatus::Failed => Status::Failed,
+                    agent_signal_core::UserStatus::Idle => Status::Idle,
+                    _ => Status::Unknown,
+                };
+            }
+        }
+    });
+    true
+}
 // ------------------------------------------------------------------ 任务栏探测
 fn taskbar_rect() -> Option<RECT> {
     unsafe {
@@ -742,6 +866,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_TIMER => {
             if !IsWindow(hwnd).as_bool() {
                 return LRESULT(0);
+            }
+            if advance_live() {
+                let _ = InvalidateRect(hwnd, None, true);
             }
             let mut want_hide = foreground_fullscreen();
             if !want_hide {

@@ -41,7 +41,7 @@ PID 不是身份；resume 会复用 session_id，但必须开新的 run epoch。
 
 - `Shell_TrayWnd` 子窗口 + `WS_EX_LAYERED` 色键透明（TrafficMonitor 路线）
 - 全屏 / 自动隐藏让位；`TaskbarCreated` 重建
-- 找不到安全空隙就不塞，托盘兜底
+- 找不到安全空隙就不塞，托盘兜底\n- P0 spike 的灯已改为读 Collector 快照（演示脚本推事件，状态由 Reducer 计算），不再写死颜色
 
 调研与坑位见 [research-taskbar.md](research-taskbar.md)、[windows-spike.md](windows-spike.md)。
 

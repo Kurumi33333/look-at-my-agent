@@ -167,6 +167,8 @@ dependencies = [
 name = "taskbar-spike"
 version = "0.5.0"
 dependencies = [
+ "agent-signal-collector",
+ "agent-signal-core",
  "windows",
 ]
 

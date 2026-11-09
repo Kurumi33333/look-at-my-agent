@@ -8,6 +8,8 @@ name = "taskbar-spike"
 path = "src/main.rs"
 
 [dependencies]
+agent-signal-core = { path = "../../crates/agent-signal-core" }
+agent-signal-collector = { path = "../../crates/agent-signal-collector" }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
