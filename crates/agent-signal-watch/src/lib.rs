@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const TAIL_BYTES: u64 = 256 * 1024;
-const JSONL_MAX_AGE_SECS: u64 = 6 * 60 * 60; // 只跟最近 6 小时仍在写的文件
+const JSONL_MAX_AGE_SECS: u64 = 30 * 60; // 只跟最近 6 小时仍在写的文件
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionView {
@@ -375,7 +375,7 @@ impl Watcher {
             let mut run =
                 AgentEvent::new(id.clone(), EventKind::RunStarted, EventSource::Transcript);
             run.run_id = Some("log-run".into());
-            run.turn_id = Some("log-turn".into());
+            run.turn_id = None;
             run.observation_id = format!("jsonl:{}:bootstrap-run", session);
             let _ = self.collector.ingest(&run);
             self.seq += 1;

@@ -1012,13 +1012,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             LRESULT(0)
         }
         WM_TIMER => {
-            let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
-                hwnd,
-                None,
-                None,
-                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
-                    | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
-            );
             if w.0 == 2 {
                 let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
                     hwnd,
@@ -1203,7 +1196,7 @@ fn main() {
         {
             let hwnd_copy = hwnd.0 as isize;
             std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(40));
+                std::thread::sleep(std::time::Duration::from_millis(66));
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                         HWND(hwnd_copy as *mut _),
