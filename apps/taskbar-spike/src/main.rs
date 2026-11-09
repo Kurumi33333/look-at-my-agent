@@ -565,7 +565,7 @@ unsafe fn paint(hwnd: HWND) {
                         let base = 0.5 - 0.5 * (p * std::f32::consts::TAU).cos();
                         let overtone = 0.5 - 0.5 * ((p * 2.0 * std::f32::consts::TAU + 0.6).cos());
                         let scale = 1.0 + 0.26 * base + 0.05 * overtone;
-                        (r * scale, 1.0, 0.45 * base)
+                        (r * scale, 1.0, 0.35 * base)
                     }
                     Status::Failed => {
                         let on = ((t_ms / 320.0) as i64) % 2 == 0;
