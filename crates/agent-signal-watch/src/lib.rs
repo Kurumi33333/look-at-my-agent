@@ -201,6 +201,35 @@ impl Watcher {
                 }
             })
             .collect();
+
+        // 日志静默 >10 分钟：Working 不再成立，降级为 Unknown（不猜 Idle）
+        for v in out.iter_mut() {
+            if v.status != UserStatus::Working {
+                continue;
+            }
+            let path = self
+                .files
+                .iter()
+                .find(|(p, _)| {
+                    p.file_stem().and_then(|s| s.to_str()) == Some(v.session_id.as_str())
+                })
+                .map(|(p, _)| p.clone());
+            if let Some(path) = path {
+                if let Ok(md) = std::fs::metadata(&path) {
+                    let quiet = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .map(|d| d.as_secs() > 600)
+                        .unwrap_or(false);
+                    if quiet {
+                        v.status = UserStatus::Unknown;
+                        v.evidence = "日志已静默超过 10 分钟，无法确认".into();
+                    }
+                }
+            }
+        }
+
         out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
         out
     }
