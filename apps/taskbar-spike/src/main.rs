@@ -558,27 +558,22 @@ unsafe fn paint(hwnd: HWND) {
                     ((c >> 8) & 0xff) as f32,
                     ((c >> 16) & 0xff) as f32,
                 );
-                // 动效：绿灯呼吸（1.2s）+ 光晕；红灯闪烁（320ms）；其余静止
-                let (r_eff, alpha, glow, bounce) = match li.status {
+                // 动效：绿灯以圆心缩放脉冲（无位移），红灯闪烁，其余静止
+                let (r_eff, alpha, glow) = match li.status {
                     Status::Working => {
-                        // 呼吸 + 跳动：1.4s 一个周期，灯上下弹 3px、半径放大 22%
-                        let phase = (t_ms % 1400.0) / 1400.0;
-                        let wave = (phase * std::f32::consts::TAU).sin();
-                        let breathe = wave.abs();
-                        (
-                            r * (1.0 + 0.35 * breathe),
-                            1.0,
-                            0.55 * breathe,
-                            -4.0 * breathe,
-                        )
+                        let p = (t_ms % 1600.0) / 1600.0;
+                        let base = 0.5 - 0.5 * (p * std::f32::consts::TAU).cos();
+                        let overtone = 0.5 - 0.5 * ((p * 2.0 * std::f32::consts::TAU + 0.6).cos());
+                        let scale = 1.0 + 0.26 * base + 0.05 * overtone;
+                        (r * scale, 1.0, 0.45 * base)
                     }
                     Status::Failed => {
                         let on = ((t_ms / 320.0) as i64) % 2 == 0;
-                        (r, if on { 1.0 } else { 0.30 }, 0.0, 0.0)
+                        (r, if on { 1.0 } else { 0.30 }, 0.0)
                     }
-                    _ => (r, 1.0, 0.0, 0.0),
+                    _ => (r, 1.0, 0.0),
                 };
-                let cy_l = cy + bounce;
+                let cy_l = cy;
                 let pad = 4.0 + if glow > 0.0 { 4.0 } else { 0.0 };
                 let x0 = (cx - r_eff - pad).floor() as i32;
                 let x1 = (cx + r_eff + pad).ceil() as i32;
