@@ -11,4 +11,5 @@ path = "src/main.rs"
 agent-signal-core = { path = "../../crates/agent-signal-core" }
 agent-signal-config = { path = "../../crates/agent-signal-config" }
 ui-protocol = { path = "../../crates/ui-protocol" }
+agent-signal-collector = { path = "../../crates/agent-signal-collector" }
 serde_json = { workspace = true }

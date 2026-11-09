@@ -1,43 +1,36 @@
 //! AgentSignal 常驻主程序（骨架）
 //!
-//! 已完成：配置加载、会话注册表、RPC 白名单校验入口。
-//! 待接入（按手册 P0–P5）：
-//!   · Win32 任务栏灯 / 托盘（见 apps/taskbar-spike 已验证的嵌入方案）
-//!   · Collector（Named Pipe）→ Canonicalize → Reducer
-//!   · WebView2 + Wry 宿主（按需创建，关闭即销毁）
+//! 数据链路（本文件负责装配）：
+//!   Provider Hook/JSONL → provider-* 映射 → Collector → core Reducer → 快照 → 视图
 //!
-//! 本文件目前不启动 GUI，也不会写用户配置；只做只读自检，便于分阶段接入。
+//! 当前阶段只做“装配 + 自检”，不启动 GUI，也不写任何用户配置。
+//! 视图层（任务栏子窗口 / WebView2）在后续阶段接入同一份快照。
 
+use agent_signal_collector::Collector;
 use agent_signal_config::{default_path, load_or_default, AppConfig};
-use agent_signal_core::{SessionIdentity, SessionReducer, StateSnapshot, UserStatus};
-use std::collections::HashMap;
+use agent_signal_core::{EventKind, EventSource, Provider, SessionIdentity, UserStatus};
+use std::collections::BTreeMap;
 use ui_protocol::Method;
 
 struct App {
     config: AppConfig,
-    sessions: HashMap<String, SessionReducer>,
+    collector: Collector,
 }
 
 impl App {
     fn new(config: AppConfig) -> Self {
         Self {
             config,
-            sessions: HashMap::new(),
+            collector: Collector::new(),
         }
     }
 
-    fn reducer_for(&mut self, identity: SessionIdentity) -> &mut SessionReducer {
-        let key = format!(
-            "{:?}|{}|{}|{}",
-            identity.provider, identity.device_id, identity.config_root, identity.session_id
-        );
-        self.sessions
-            .entry(key)
-            .or_insert_with(|| SessionReducer::new(identity))
-    }
-
-    fn snapshots(&self) -> Vec<StateSnapshot> {
-        self.sessions.values().map(|r| r.snapshot()).collect()
+    fn status_summary(&self) -> BTreeMap<String, UserStatus> {
+        self.collector
+            .lights()
+            .into_iter()
+            .map(|(id, st)| (id, st))
+            .collect()
     }
 }
 
@@ -50,30 +43,32 @@ fn main() {
 
     let mut app = App::new(config);
 
-    // 自检：RPC 白名单必须拒绝万能方法
+    // 自检 1：RPC 白名单不允许万能方法
     for bad in ["runShell", "readAnyFile", "evalJs", "httpFetch"] {
         assert!(Method::parse(bad).is_none(), "白名单不应包含 {bad}");
     }
 
-    println!("AgentSignal v0.5 · 骨架自检");
-    println!("  配置路径 : {}", path.display());
-    println!("  任务栏模式: {}", app.config.taskbar.mode);
-    println!("  已接入会话: {}", app.sessions.len());
-    println!(
-        "  状态语义  : {:?} …（Working/WaitingUser/Failed/Idle/Ended/Unknown）",
-        UserStatus::Unknown
-    );
-    println!("  RPC 白名单: 已加载 {} 个方法", 18);
-
-    let _ = app.reducer_for(SessionIdentity {
-        provider: agent_signal_core::Provider::Claude,
+    // 自检 2：用一条假事件走完 Collector → Reducer（不写盘、不联网）
+    let identity = SessionIdentity {
+        provider: Provider::Claude,
         device_id: "self-check".into(),
         config_root: "self-check".into(),
         session_id: "self-check".into(),
-    });
-    println!(
-        "  会话快照  : {}",
-        serde_json::to_string(&app.snapshots()).unwrap_or_default()
-    );
-    println!("  下一步    : 接入 Collector（Named Pipe）与 Win32 状态灯");
+    };
+    let mut ev =
+        agent_signal_core::AgentEvent::new(identity, EventKind::PromptSubmitted, EventSource::Hook)
+            .with_run("self-run")
+            .with_turn("self-turn")
+            .with_observation("self-obs-1");
+    ev.received_at_ms = 1;
+    let applied = app.collector.ingest(&ev).expect("self-check ingest");
+
+    println!("AgentSignal v0.5 · 装配自检");
+    println!("  配置路径   : {}", path.display());
+    println!("  任务栏模式 : {}", app.config.taskbar.mode);
+    println!("  RPC 白名单 : 18 个方法（已拒绝 runShell 等）");
+    println!("  自检事件   : {:?}", applied);
+    println!("  会话状态   : {:?}", app.status_summary());
+    println!("  会话数     : {}", app.collector.len());
+    println!("  下一步     : Collector 接入 Named Pipe，视图订阅快照");
 }

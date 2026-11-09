@@ -1,0 +1,14 @@
+[package]
+name = "agent-signal-collector"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+agent-signal-core = { path = "../agent-signal-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+provider-claude = { path = "../provider-claude" }
+provider-codex = { path = "../provider-codex" }

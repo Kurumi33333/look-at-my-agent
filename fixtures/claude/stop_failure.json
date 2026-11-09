@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "StopFailure",
+  "session_id": "5b9e0000-0000-0000-0000-0000a3070000",
+  "prompt_id": "turn-0001",
+  "failure_type": "api_error",
+  "ts": 1762500005000
+}

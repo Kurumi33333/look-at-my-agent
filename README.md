@@ -55,7 +55,7 @@ cd ui; npm run build     # 产物 ui/dist，供 WebView2 本地加载
 
 ## 文档
 
-- [P0 任务栏实测结论](docs/windows-spike.md)\n- [任务栏实现调研（TrafficMonitor / CodeZeno / GoatBar）](docs/research-taskbar.md)
+- [架构说明](docs/architecture.md)\n- [P0 任务栏实测结论](docs/windows-spike.md)\n- [任务栏实现调研（TrafficMonitor / CodeZeno / GoatBar）](docs/research-taskbar.md)
 - [实现 Gate 清单](docs/IMPLEMENTATION-GATES.md)
 - [状态机不变量](docs/state-invariants.md)
 - [兼容性矩阵](docs/compatibility-matrix.md)
