@@ -148,7 +148,7 @@ fn sc(v: i32) -> i32 {
     (v * SCALE.with(|s| s.get())) / 100
 }
 fn d_px() -> i32 {
-    sc(16)
+    sc(6)
 }
 fn pad_px() -> i32 {
     sc(12)
