@@ -14,12 +14,14 @@
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
-            EndPaint, ExtTextOutW, FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect,
-            MonitorFromWindow, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TextOutW,
-            BACKGROUND_MODE, ETO_CLIPPED, MONITORINFO, NULL_BRUSH, PAINTSTRUCT, PEN_STYLE,
+            BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
+            CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, ExtTextOutW,
+            FillRect, GetDC, GetMonitorInfoW, GetPixel, GetStockObject, GetTextExtentPoint32W,
+            InvalidateRect, MonitorFromWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+            SetWindowRgn, TextOutW, BACKGROUND_MODE, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+            DIB_USAGE, ETO_CLIPPED, HDC, MONITORINFO, NULL_BRUSH, PAINTSTRUCT, PEN_STYLE,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -34,13 +36,13 @@ use windows::{
                 DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW,
                 GetWindowRect, InsertMenuW, IsDialogMessageW, IsWindow, PostQuitMessage,
                 RegisterClassExW, RegisterWindowMessageW, SetLayeredWindowAttributes, SetParent,
-                SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, HWND_TOP,
-                HWND_TOPMOST, LWA_COLORKEY, MENU_ITEM_FLAGS, MF_BYPOSITION, MF_SEPARATOR,
-                MF_STRING, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWDEFAULT,
-                TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY,
-                WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-                WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_POPUP,
+                SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
+                UpdateLayeredWindow, HWND_TOP, HWND_TOPMOST, LWA_COLORKEY, MENU_ITEM_FLAGS,
+                MF_BYPOSITION, MF_SEPARATOR, MF_STRING, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+                SW_HIDE, SW_SHOWDEFAULT, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
+                WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -164,32 +166,17 @@ fn pill_h() -> i32 {
     sc(30)
 }
 
-fn label_px() -> i32 {
-    sc(92)
+fn gap_px() -> i32 {
+    sc(8)
 }
-fn seg_px() -> i32 {
-    d_px() + sc(6) + label_px()
+fn pitch_px() -> i32 {
+    d_px() + gap_px()
 }
-fn short_label(s: &str) -> String {
-    // 优先取 "-" 前的项目短名（signal-ui → signal），过长再截断
-    let base = s.split(['-', '_']).next().unwrap_or(s);
-    if base.chars().count() > 9 {
-        let cut = base
-            .char_indices()
-            .nth(8)
-            .map(|(i, _)| i)
-            .unwrap_or(base.len());
-        format!("{}…", &base[..cut])
-    } else {
-        base.to_string()
-    }
-}
-
 fn lamp_x(i: usize) -> i32 {
-    pad_px() + (i as i32) * seg_px() + d_px() / 2
+    pad_px() + (i as i32) * pitch_px() + d_px() / 2
 }
 fn window_w(n: usize) -> i32 {
-    pad_px() * 2 + (n.max(1) as i32) * seg_px() - sc(10)
+    pad_px() * 2 + d_px() + ((n.max(1) - 1) as i32) * pitch_px()
 }
 fn set_scale_from_taskbar_h(h: i32) {
     let pct = ((h as f32 / 48.0) * 100.0).round() as i32;
@@ -267,11 +254,6 @@ fn reposition(hwnd: HWND) {
             // 子窗口：任务栏客户区坐标，垂直居中，高度=任务栏高度
             let h = tb_h;
             let _ = SetWindowPos(hwnd, HWND_TOP, 6, 0, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            SetWindowRgn(
-                hwnd,
-                CreateRoundRectRgn(0, 0, w + 1, h + 1, 14, 14),
-                BOOL(1),
-            );
         } else {
             // 未能嵌入时的降级：贴附条浮在任务栏上方
             let ph = pill_h();
@@ -284,18 +266,13 @@ fn reposition(hwnd: HWND) {
                 ph,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-            SetWindowRgn(
-                hwnd,
-                CreateRoundRectRgn(0, 0, w + 1, ph + 1, 14, 14),
-                BOOL(1),
-            );
         }
         let _ = InvalidateRect(hwnd, None, true);
     }
 }
 // ------------------------------------------------------------------ 绘制
-// ------------------------------------------------------------------ 绘制
-/// 胶囊底色（加深描边 + 高光线 + 圆点高光 + Provider 标签）
+/// 只画圆点：无底板、无描边、无文字。
+/// 圆边用「与任务栏底色混合」的方式做抗锯齿，避免色键抠像留下黑边。
 unsafe fn paint(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     let dc = BeginPaint(hwnd, &mut ps);
@@ -303,191 +280,88 @@ unsafe fn paint(hwnd: HWND) {
     let _ = GetClientRect(hwnd, &mut rc);
     let (w, h) = (rc.right, rc.bottom);
     if w > 0 && h > 0 {
-        let radius = sc(16);
-
-        // --- 胶囊底 ---
-        let bg = CreateSolidBrush(rgb(28, 32, 41));
-        let o = SelectObject(dc, bg);
-        let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, w, h, radius, radius);
-        SelectObject(dc, o);
-        let _ = DeleteObject(bg);
-
-        // --- 描边（1px）---
-        let pen = CreatePen(PEN_STYLE(0), 1, rgb(62, 70, 88));
-        let old_pen = SelectObject(dc, pen);
-        let nil_brush = GetStockObject(NULL_BRUSH);
-        let old_brush = SelectObject(dc, nil_brush);
-        let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, w, h, radius, radius);
-        SelectObject(dc, old_brush);
-        SelectObject(dc, old_pen);
-        let _ = DeleteObject(pen);
-
-        // --- 顶部高光 ---
-        let gloss = CreateSolidBrush(rgb(72, 80, 100));
-        let line = RECT {
-            left: sc(14),
-            top: 1,
-            right: w - sc(14),
-            bottom: 2,
+        // 整窗先刷色键（透明）
+        let key = CreateSolidBrush(COLORKEY);
+        let full = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
         };
-        let _ = FillRect(dc, &line, gloss);
-        let _ = DeleteObject(gloss);
+        let _ = FillRect(dc, &full, key);
+        let _ = DeleteObject(key);
 
-        // --- 标签字体 ---
-        let font = CreateFontW(
-            -sc(11),
-            0,
-            0,
-            0,
-            600,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            w!("Microsoft YaHei UI"),
-        );
-        let old_font = SelectObject(dc, font);
-        SetBkMode(dc, BACKGROUND_MODE(1)); // TRANSPARENT
+        // 采样任务栏底色（取本窗口左侧 1px 处），用于边缘混合
+        let mut matte = (30u8, 34u8, 40u8);
+        if let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            let tdc = GetDC(tray);
+            if !tdc.is_invalid() {
+                let px = GetPixel(tdc, 1, h / 2);
+                if px.0 != 0xFFFF_FFFF {
+                    let v = px.0;
+                    matte = (
+                        (v & 0xff) as u8,
+                        ((v >> 8) & 0xff) as u8,
+                        ((v >> 16) & 0xff) as u8,
+                    );
+                }
+                let _ = ReleaseDC(tray, tdc);
+            }
+        }
 
-        let cy = h / 2;
-        let r = d_px() / 2;
-        let hover = HOVER.with(|v| v.get());
-        let pinned = PINNED.with(|v| v.get());
-
+        let cy = h as f32 / 2.0;
+        let r = d_px() as f32 / 2.0;
         LIGHTS.with(|lights| {
             let lights = lights.borrow();
             for (i, li) in lights.iter().enumerate() {
-                let x = lamp_x(i);
-
-                // --- 分隔线（放在本段右侧，不压住文字）---
-                if i > 0 {
-                    let sep = CreateSolidBrush(rgb(52, 58, 72));
-                    let sx = pad_px() + (i as i32) * seg_px() - sc(6);
-                    let vrect = RECT {
-                        left: sx,
-                        top: sc(10),
-                        right: sx + 1,
-                        bottom: h - sc(10),
-                    };
-                    let _ = FillRect(dc, &vrect, sep);
-                    let _ = DeleteObject(sep);
-                }
-
-                // --- 悬停/固定白环 ---
-                if hover == Some(i) || pinned == Some(i) {
-                    // 空心白环（描边 2px），不遮盖灯本身
-                    let ring_pen = CreatePen(PEN_STYLE(0), 2, rgb(255, 255, 255));
-                    let op = SelectObject(dc, ring_pen);
-                    let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-                    let _ = windows::Win32::Graphics::Gdi::Ellipse(
-                        dc,
-                        x - r - 4,
-                        cy - r - 4,
-                        x + r + 4,
-                        cy + r + 4,
-                    );
-                    SelectObject(dc, ob);
-                    SelectObject(dc, op);
-                    let _ = DeleteObject(ring_pen);
-                }
-
-                // --- 灯：暗环 → 状态色 → 高光点 ---
-                let dark = CreateSolidBrush(rgb(10, 12, 16));
-                let o = SelectObject(dc, dark);
-                let _ = windows::Win32::Graphics::Gdi::Ellipse(
-                    dc,
-                    x - r - 1,
-                    cy - r - 1,
-                    x + r + 1,
-                    cy + r + 1,
-                );
-                SelectObject(dc, o);
-                let _ = DeleteObject(dark);
-
+                let cx = lamp_x(i) as f32;
                 let c = li.status.color().0;
-                let (cr, cg, cb) = (c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff);
-                let brush = CreateSolidBrush(rgb(cr as u8, cg as u8, cb as u8));
-                let o = SelectObject(dc, brush);
-                let _ = windows::Win32::Graphics::Gdi::Ellipse(dc, x - r, cy - r, x + r, cy + r);
-                SelectObject(dc, o);
-                let _ = DeleteObject(brush);
-
-                // 高光小点（左上）
-                let hi = CreateSolidBrush(rgb(
-                    ((cr as u32 + 255) / 2) as u8,
-                    ((cg as u32 + 255) / 2) as u8,
-                    ((cb as u32 + 255) / 2) as u8,
-                ));
-                let o = SelectObject(dc, hi);
-                let hr = (r / 3).max(2);
-                let _ = windows::Win32::Graphics::Gdi::Ellipse(
-                    dc,
-                    x - r / 2,
-                    cy - r / 2 - hr,
-                    x - r / 2 + hr,
-                    cy - r / 2 + hr,
+                let (cr, cg, cb) = (
+                    (c & 0xff) as f32,
+                    ((c >> 8) & 0xff) as f32,
+                    ((c >> 16) & 0xff) as f32,
                 );
-                SelectObject(dc, o);
-                let _ = DeleteObject(hi);
-
-                if li.status.unknown() {
-                    SetTextColor(dc, rgb(255, 255, 255));
-                    let q: Vec<u16> = "?".encode_utf16().collect();
-                    let ty = cy - sc(11);
-                    let _ = TextOutW(dc, x - sc(4), ty, &q);
+                let x0 = (cx - r - 2.0).floor() as i32;
+                let x1 = (cx + r + 2.0).ceil() as i32;
+                let y0 = (cy - r - 2.0).floor() as i32;
+                let y1 = (cy + r + 2.0).ceil() as i32;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let dx = x as f32 + 0.5 - cx;
+                        let dy = y as f32 + 0.5 - cy;
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                        let mix = |fg: f32, bg: u8| -> u8 {
+                            (fg * cov + bg as f32 * (1.0 - cov))
+                                .round()
+                                .clamp(0.0, 255.0) as u8
+                        };
+                        let col = rgb(mix(cr, matte.0), mix(cg, matte.1), mix(cb, matte.2));
+                        let brush = CreateSolidBrush(col);
+                        let px_rect = RECT {
+                            left: x,
+                            top: y,
+                            right: x + 1,
+                            bottom: y + 1,
+                        };
+                        let _ = FillRect(dc, &px_rect, brush);
+                        let _ = DeleteObject(brush);
+                    }
                 }
-
-                // --- Provider 标签（阴影 + 主色）---
-                let label = short_label(li.project);
-                let lv: Vec<u16> = label.encode_utf16().collect();
-                let tx = x + r + sc(8);
-                let ty = cy - sc(11);
-                let clip = RECT {
-                    left: tx,
-                    top: sc(2),
-                    right: tx + label_px() - sc(12),
-                    bottom: h - sc(2),
-                };
-                SetTextColor(dc, rgb(12, 14, 18));
-                let _ = ExtTextOutW(
-                    dc,
-                    tx,
-                    ty + 1,
-                    ETO_CLIPPED,
-                    Some(&clip),
-                    PCWSTR(lv.as_ptr()),
-                    lv.len() as u32,
-                    None,
-                );
-                SetTextColor(dc, rgb(212, 218, 228));
-                let _ = ExtTextOutW(
-                    dc,
-                    tx,
-                    ty,
-                    ETO_CLIPPED,
-                    Some(&clip),
-                    PCWSTR(lv.as_ptr()),
-                    lv.len() as u32,
-                    None,
-                );
             }
         });
-
-        SelectObject(dc, old_font);
-        let _ = DeleteObject(font);
     }
     let _ = EndPaint(hwnd, &ps);
 }
 // ------------------------------------------------------------------ 悬停卡
 fn fly_w() -> i32 {
-    sc(340)
+    sc(236)
 }
 fn fly_h() -> i32 {
-    sc(168)
+    sc(122)
 }
 
 unsafe fn flyout(hinstance: windows::Win32::Foundation::HINSTANCE) -> HWND {
@@ -577,44 +451,47 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         let (cw, ch) = (rc.right, rc.bottom);
         SetBkMode(dc, BACKGROUND_MODE(1));
 
-        // 卡片底 + 1px 描边
+        // 白底 + 1px 边
         let bg = CreateSolidBrush(rgb(255, 255, 255));
         let o = SelectObject(dc, bg);
-        let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, cw, ch, 16, 16);
+        let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, cw, ch, sc(12), sc(12));
         SelectObject(dc, o);
         let _ = DeleteObject(bg);
         let pen = CreatePen(PEN_STYLE(0), 1, rgb(226, 231, 238));
-        let old_pen = SelectObject(dc, pen);
-        let nil = GetStockObject(NULL_BRUSH);
-        let old_br = SelectObject(dc, nil);
-        let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, cw, ch, 16, 16);
-        SelectObject(dc, old_br);
-        SelectObject(dc, old_pen);
+        let op = SelectObject(dc, pen);
+        let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        let _ = windows::Win32::Graphics::Gdi::RoundRect(dc, 0, 0, cw, ch, sc(12), sc(12));
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
         let _ = DeleteObject(pen);
 
         if let Some(i) = PINNED.with(|v| v.get()).or_else(|| HOVER.with(|v| v.get())) {
             LIGHTS.with(|lights| {
                 let lights = lights.borrow();
                 if let Some(li) = lights.get(i) {
-                    let pad = sc(18);
-                    // 左侧状态色竖条
-                    let accent = CreateSolidBrush(li.status.color());
-                    let bar = RECT {
-                        left: sc(8),
-                        top: sc(14),
-                        right: sc(8) + sc(3),
-                        bottom: ch - sc(14),
-                    };
-                    let _ = FillRect(dc, &bar, accent);
-                    let _ = DeleteObject(accent);
-
-                    // 标题（粗体 15）
+                    let pad = sc(12);
                     let f_title = CreateFontW(
-                        -sc(15),
+                        -sc(12),
                         0,
                         0,
                         0,
-                        700,
+                        400,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        5,
+                        0,
+                        w!("Microsoft YaHei UI"),
+                    );
+                    let f_body = CreateFontW(
+                        -sc(10),
+                        0,
+                        0,
+                        0,
+                        400,
                         0,
                         0,
                         0,
@@ -627,117 +504,53 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     );
                     let of = SelectObject(dc, f_title);
                     SetTextColor(dc, rgb(28, 32, 41));
-                    let title: Vec<u16> = format!("{}  ·  {}", li.provider, li.project)
+                    let title: Vec<u16> = format!("{} · {}", li.provider, li.project)
                         .encode_utf16()
                         .collect();
-                    let _ = TextOutW(dc, pad, sc(12), &title);
+                    let _ = TextOutW(dc, pad, sc(9), &title);
 
-                    // 状态 pill（浅色底 + 状态点 + 文字）
-                    let pill_h = sc(22);
-                    let pill_w = sc(16) + sc(10) + sc(9) * li.status.text().chars().count() as i32;
-                    let tint = CreateSolidBrush(blend_tint(li.status.color(), 0.14));
-                    let o = SelectObject(dc, tint);
-                    let _ = windows::Win32::Graphics::Gdi::RoundRect(
-                        dc,
-                        pad,
-                        sc(36),
-                        pad + pill_w,
-                        sc(36) + pill_h,
-                        pill_h,
-                        pill_h,
-                    );
-                    SelectObject(dc, o);
-                    let _ = DeleteObject(tint);
+                    // 状态行：小圆点 + 状态文字（细体）
+                    SelectObject(dc, f_body);
                     let dot = CreateSolidBrush(li.status.color());
-                    let o = SelectObject(dc, dot);
+                    let od = SelectObject(dc, dot);
                     let _ = windows::Win32::Graphics::Gdi::Ellipse(
                         dc,
-                        pad + sc(6),
-                        sc(43),
-                        pad + sc(14),
-                        sc(51),
+                        pad,
+                        sc(31),
+                        pad + sc(7),
+                        sc(38),
                     );
-                    SelectObject(dc, o);
+                    SelectObject(dc, od);
                     let _ = DeleteObject(dot);
-
-                    // 正文（常规 12.5）
-                    let f_body = CreateFontW(
-                        -sc(13),
-                        0,
-                        0,
-                        0,
-                        400,
-                        0,
-                        0,
-                        0,
-                        1,
-                        0,
-                        0,
-                        5,
-                        0,
-                        w!("Microsoft YaHei UI"),
-                    );
-                    SelectObject(dc, f_body);
-                    SetTextColor(dc, rgb(32, 37, 46));
+                    SetTextColor(dc, rgb(70, 78, 92));
                     let st: Vec<u16> = li.status.text().encode_utf16().collect();
-                    let _ = TextOutW(dc, pad + sc(18), sc(40), &st);
+                    let _ = TextOutW(dc, pad + sc(12), sc(27), &st);
 
-                    SetTextColor(dc, rgb(112, 121, 134));
-                    let sess: Vec<u16> = format!(
-                        "会话 {} · 来源 {}",
-                        li.session_short,
-                        li.evidence.split('：').next().unwrap_or("Hook")
-                    )
-                    .encode_utf16()
-                    .collect();
-                    let _ = TextOutW(dc, pad, sc(66), &sess);
+                    SetTextColor(dc, rgb(140, 148, 162));
+                    let sess: Vec<u16> = format!("会话 {}", li.session_short)
+                        .encode_utf16()
+                        .collect();
+                    let _ = TextOutW(dc, pad, sc(48), &sess);
 
-                    SetTextColor(dc, rgb(72, 82, 98));
-                    let max_chars = ((cw - pad * 2) / sc(13)).max(10) as usize;
-                    let mut y = sc(86);
-                    for line in wrap_chars(li.evidence, max_chars, 2) {
+                    SetTextColor(dc, rgb(96, 106, 122));
+                    let max_px = cw - pad * 2;
+                    let mut y = sc(66);
+                    for line in wrap_px(dc, li.evidence, max_px, 2) {
                         let lv: Vec<u16> = line.encode_utf16().collect();
                         let _ = TextOutW(dc, pad, y, &lv);
-                        y += sc(19);
+                        y += sc(15);
                     }
 
-                    // 分隔线 + 页脚（11）
-                    let sep = CreateSolidBrush(rgb(236, 240, 245));
-                    let line = RECT {
-                        left: pad,
-                        top: y + sc(6),
-                        right: cw - pad,
-                        bottom: y + sc(6) + 1,
+                    SetTextColor(dc, rgb(160, 168, 180));
+                    let foot = if li.stale {
+                        format!("最近事件 {} · 可能过期", li.ago)
+                    } else {
+                        format!("最近事件 {}", li.ago)
                     };
-                    let _ = FillRect(dc, &line, sep);
-                    let _ = DeleteObject(sep);
-                    let f_foot = CreateFontW(
-                        -sc(11),
-                        0,
-                        0,
-                        0,
-                        400,
-                        0,
-                        0,
-                        0,
-                        1,
-                        0,
-                        0,
-                        5,
-                        0,
-                        w!("Microsoft YaHei UI"),
-                    );
-                    SelectObject(dc, f_foot);
-                    SetTextColor(dc, rgb(140, 148, 162));
-                    let mut foot = format!("最近事件 {}", li.ago);
-                    if li.stale {
-                        foot.push_str(" · 可能过期");
-                    }
                     let fv: Vec<u16> = foot.encode_utf16().collect();
-                    let _ = TextOutW(dc, pad, ch - sc(26), &fv);
+                    let _ = TextOutW(dc, pad, ch - sc(16), &fv);
 
                     SelectObject(dc, of);
-                    let _ = DeleteObject(f_foot);
                     let _ = DeleteObject(f_body);
                     let _ = DeleteObject(f_title);
                 }
@@ -748,6 +561,38 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     } else {
         DefWindowProcW(hwnd, msg, w, l)
     }
+}
+
+/// 按像素宽度换行（GDI 实测字宽，CJK 也准确）
+fn wrap_px(dc: HDC, s: &str, max_px: i32, max_lines: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in s.chars() {
+        let mut probe = cur.clone();
+        probe.push(ch);
+        let mut w: Vec<u16> = probe.encode_utf16().collect();
+        let mut size = SIZE::default();
+        let ok = unsafe { GetTextExtentPoint32W(dc, &w, &mut size) };
+        if ok.as_bool() && size.cx > max_px && !cur.is_empty() {
+            lines.push(cur.clone());
+            cur.clear();
+            cur.push(ch);
+            if lines.len() == max_lines {
+                break;
+            }
+        } else {
+            cur = probe;
+        }
+    }
+    if !cur.is_empty() {
+        if lines.len() < max_lines {
+            lines.push(cur);
+        } else if let Some(last) = lines.last_mut() {
+            last.pop();
+            last.push('…');
+        }
+    }
+    lines
 }
 fn show_flyout(parent: HWND, lamp: usize) {
     unsafe {
