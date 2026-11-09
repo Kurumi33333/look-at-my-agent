@@ -3,4 +3,10 @@
 @tailwind utilities;
 
 html, body, #root { height: 100%; }
-body { background: #f5f6f8; color: #20252e; font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+body {
+  background: #f5f6f8;
+  color: #20252e;
+  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: #dbe6ff; }
