@@ -1185,7 +1185,6 @@ fn main() {
         }
         install_tray(hwnd);
         let _ = SetTimer(hwnd, 1, 100, None);
-        let _ = SetTimer(hwnd, 2, 33, None); // 动画帧 30fps
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
