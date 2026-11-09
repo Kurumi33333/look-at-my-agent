@@ -469,7 +469,49 @@ fn icons_for(px: i32) -> Vec<Vec<u8>> {
 /// 只画圆点：无底板、无描边、无文字。
 /// 圆边用「与任务栏底色混合」的方式做抗锯齿，避免色键抠像留下黑边。
 unsafe fn paint(hwnd: HWND) {
-    let t_ms = std::time::SystemTime::now()
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let (w, h) = (rc.right, rc.bottom);
+    // 双缓冲：先画到内存 DC，最后一次 BitBlt，避免闪烁
+    let mem = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, w.max(1), h.max(1));
+    let old_bmp = SelectObject(mem, bmp);
+    let dc = mem;
+    if w > 0 && h > 0 {
+        // 整窗先刷色键（透明）
+        let key = CreateSolidBrush(COLORKEY);
+        let full = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        let _ = FillRect(dc, &full, key);
+        let _ = DeleteObject(key);
+
+        // 采样任务栏底色（取本窗口左侧 1px 处），用于边缘混合
+        let mut matte = (30u8, 34u8, 40u8);
+        if let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            let tdc = GetDC(tray);
+            if !tdc.is_invalid() {
+                let px = GetPixel(tdc, 1, h / 2);
+                if px.0 != 0xFFFF_FFFF {
+                    let v = px.0;
+                    matte = (
+                        (v & 0xff) as u8,
+                        ((v >> 8) & 0xff) as u8,
+                        ((v >> 16) & 0xff) as u8,
+                    );
+                }
+                let _ = ReleaseDC(tray, tdc);
+            }
+        }
+
+        let cy = h as f32 / 2.0;
+        let r = d_px() as f32 / 2.0;
+        let t_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| (d.as_millis() % 100_000) as f32)
             .unwrap_or(0.0);
