@@ -39,16 +39,17 @@ use windows::{
             WindowsAndMessaging::{
                 CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
                 DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW,
-                GetWindowRect, InsertMenuW, IsDialogMessageW, IsWindow, PostQuitMessage,
-                RegisterClassExW, RegisterWindowMessageW, SetLayeredWindowAttributes, SetParent,
-                SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
-                TranslateMessage, UpdateLayeredWindow, HWND_TOP, HWND_TOPMOST, LWA_COLORKEY,
-                MENU_ITEM_FLAGS, MF_BYPOSITION, MF_SEPARATOR, MF_STRING, MSG, NONCLIENTMETRICSW,
-                SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWDEFAULT,
-                TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WM_APP, WM_CLOSE,
-                WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP,
-                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
-                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                GetWindowRect, InsertMenuW, IsDialogMessageW, IsWindow, MessageBoxW as _,
+                PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+                SetLayeredWindowAttributes, SetParent, SetTimer, SetWindowPos, ShowWindow,
+                SystemParametersInfoW, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow,
+                HWND_TOP, HWND_TOPMOST, LWA_COLORKEY, MENU_ITEM_FLAGS, MF_BYPOSITION, MF_SEPARATOR,
+                MF_STRING, MSG, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE,
+                SWP_SHOWWINDOW, SW_HIDE, SW_SHOWDEFAULT, TPM_LEFTALIGN, TPM_RETURNCMD,
+                TPM_RIGHTBUTTON, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+                WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+                WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -558,27 +559,35 @@ unsafe fn paint(hwnd: HWND) {
                     ((c >> 16) & 0xff) as f32,
                 );
                 // 动效：绿灯呼吸（1.2s）+ 光晕；红灯闪烁（320ms）；其余静止
-                let (r_eff, alpha, glow) = match li.status {
+                let (r_eff, alpha, glow, bounce) = match li.status {
                     Status::Working => {
-                        let phase = (t_ms % 1200.0) / 1200.0;
-                        let breathe = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
-                        (r * (1.0 + 0.12 * breathe), 1.0, 0.28 * breathe)
+                        // 呼吸 + 跳动：1.4s 一个周期，灯上下弹 3px、半径放大 22%
+                        let phase = (t_ms % 1400.0) / 1400.0;
+                        let wave = (phase * std::f32::consts::TAU).sin();
+                        let breathe = wave.abs();
+                        (
+                            r * (1.0 + 0.35 * breathe),
+                            1.0,
+                            0.55 * breathe,
+                            -4.0 * breathe,
+                        )
                     }
                     Status::Failed => {
                         let on = ((t_ms / 320.0) as i64) % 2 == 0;
-                        (r, if on { 1.0 } else { 0.30 }, 0.0)
+                        (r, if on { 1.0 } else { 0.30 }, 0.0, 0.0)
                     }
-                    _ => (r, 1.0, 0.0),
+                    _ => (r, 1.0, 0.0, 0.0),
                 };
+                let cy_l = cy + bounce;
                 let pad = 4.0 + if glow > 0.0 { 4.0 } else { 0.0 };
                 let x0 = (cx - r_eff - pad).floor() as i32;
                 let x1 = (cx + r_eff + pad).ceil() as i32;
-                let y0 = (cy - r_eff - pad).floor() as i32;
-                let y1 = (cy + r_eff + pad).ceil() as i32;
+                let y0 = (cy_l - r_eff - pad).floor() as i32;
+                let y1 = (cy_l + r_eff + pad).ceil() as i32;
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let dx = x as f32 + 0.5 - cx;
-                        let dy = y as f32 + 0.5 - cy;
+                        let dy = y as f32 + 0.5 - cy_l;
                         let dist = (dx * dx + dy * dy).sqrt();
                         let core = ((r_eff + 0.5 - dist).clamp(0.0, 1.0)) * alpha;
                         let halo = if glow > 0.0 {
@@ -997,6 +1006,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             open_menu(hwnd, pr.left + x, pr.top + y, lamp);
             LRESULT(0)
         }
+        msg if msg == WM_APP + 5 => {
+            let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                hwnd,
+                None,
+                None,
+                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                    | windows::Win32::Graphics::Gdi::RDW_UPDATENOW,
+            );
+            LRESULT(0)
+        }
         WM_TIMER => {
             let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
                 hwnd,
@@ -1185,6 +1204,21 @@ fn main() {
         }
         install_tray(hwnd);
         let _ = SetTimer(hwnd, 1, 100, None);
+        // 独立动画线程：40ms 发一次重绘消息，避免定时器被消息循环饿死
+        {
+            let hwnd_copy = hwnd.0 as isize;
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        HWND(hwnd_copy as *mut _),
+                        WM_APP + 5,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            });
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
