@@ -170,6 +170,7 @@ impl Watcher {
             self.tail_file(&p, prov);
         }
 
+        eprintln!("[meta] {:?}", self.meta.keys().collect::<Vec<_>>());
         let mut out: Vec<SessionView> = self
             .collector
             .sessions()
@@ -345,6 +346,35 @@ impl Watcher {
                         continue;
                     }
                     self.files.push((p.clone(), provider));
+                    if provider == Provider::Codex {
+                        if let Ok(mut hf) = std::fs::File::open(&p) {
+                            let mut head = vec![0u8; 65536];
+                            if let Ok(n) = hf.read(&mut head) {
+                                let text = String::from_utf8_lossy(&head[..n]);
+                                if let Some(line) = text.lines().next() {
+                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                                        if let Some(cwd) = v
+                                            .get("payload")
+                                            .and_then(|x| x.get("cwd"))
+                                            .and_then(|x| x.as_str())
+                                        {
+                                            let stem = p
+                                                .file_stem()
+                                                .and_then(|s| s.to_str())
+                                                .unwrap_or("codex")
+                                                .to_string();
+                                            let name = std::path::Path::new(cwd)
+                                                .file_name()
+                                                .and_then(|s| s.to_str())
+                                                .unwrap_or("Codex")
+                                                .to_string();
+                                            self.meta.insert(stem, (name, cwd.to_string(), None));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -362,6 +392,20 @@ impl Watcher {
             .to_string();
 
         let first_read = !self.cursors.contains_key(path);
+        if first_read {
+            // 读文件头 16KB，拿 session_meta 里的 cwd（Codex）
+            if let Ok(mut hf) = std::fs::File::open(path) {
+                let mut head = vec![0u8; 16 * 1024];
+                if let Ok(n) = hf.read(&mut head) {
+                    let text = String::from_utf8_lossy(&head[..n]);
+                    for line in text.lines() {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                            let _ = self.map_line(provider, &session, &v);
+                        }
+                    }
+                }
+            }
+        }
         if !self.cursors.contains_key(path) {
             self.cursors.insert(
                 path.to_path_buf(),
@@ -462,6 +506,24 @@ impl Watcher {
         session: &str,
         v: &serde_json::Value,
     ) -> Option<AgentEvent> {
+        // Codex 的 session_meta 提供 cwd，用它作为项目名
+        if v.get("type").and_then(|x| x.as_str()) == Some("session_meta") {
+            if let Some(cwd) = v
+                .get("payload")
+                .and_then(|p| p.get("cwd"))
+                .and_then(|x| x.as_str())
+            {
+                let name = std::path::Path::new(cwd)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Codex")
+                    .to_string();
+                self.meta
+                    .insert(session.to_string(), (name, cwd.to_string(), None));
+                eprintln!("[meta-hit] {}", cwd);
+            }
+            return None;
+        }
         let id = SessionIdentity {
             provider,
             device_id: "local".into(),
