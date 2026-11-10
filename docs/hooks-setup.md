@@ -23,6 +23,6 @@
 
 - [x] 转发器读写管道（已用 PowerShell 命名管道实测收到 JSON）
 - [x] Hook 事件清单与配置模板
-- [ ] 常驻进程的 Named Pipe 服务端（下一步）
+- [x] 常驻进程的 Named Pipe 服务端（已接入任务栏进程）
 - [ ] 安装/卸载事务（预览、备份、原子写入）
-- [ ] Hook 事件 → Reducer 合并去重
+- [x] Hook 事件 → provider 映射 → Collector（已实测 ingest=true）

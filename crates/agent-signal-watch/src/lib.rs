@@ -136,6 +136,41 @@ impl Watcher {
         }
     }
 
+    /// Hook 事件入口（B+）：原始 JSON → provider 映射 → Collector
+    pub fn ingest_hook(&mut self, raw: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return false;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let ev = provider_claude::map_hook(&v, "local", "default", now)
+            .or_else(|| provider_codex::map_hook(&v, "local", "default", now));
+        match ev {
+            Some(e) => {
+                if let Some(name) = v.get("cwd").and_then(|x| x.as_str()).map(|c| {
+                    std::path::Path::new(c)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Agent")
+                        .to_string()
+                }) {
+                    self.meta.insert(
+                        e.identity.session_id.clone(),
+                        (
+                            name,
+                            v.get("cwd").and_then(|x| x.as_str()).unwrap_or("").into(),
+                            None,
+                        ),
+                    );
+                }
+                let _ = self.collector.ingest(&e);
+                true
+            }
+            None => false,
+        }
+    }
     /// 一次轮询：官方接口 → JSONL → 合并快照
     pub fn poll(&mut self) -> Vec<SessionView> {
         let official = query_claude_agents();
@@ -174,7 +209,6 @@ impl Watcher {
             self.tail_file(&p, prov);
         }
 
-        eprintln!("[meta] {:?}", self.meta.keys().collect::<Vec<_>>());
         let mut out: Vec<SessionView> = self
             .collector
             .sessions()

@@ -14,6 +14,8 @@
 use agent_signal_core::{Provider as CoreProvider, UserStatus};
 use agent_signal_watch::Watcher;
 
+mod hookpipe;
+
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -242,12 +244,17 @@ fn refresh_from_watch() -> bool {
         return false;
     }
     LAST_POLL.with(|v| v.set(now));
+    let hooks = hookpipe::drain();
     let views = WATCHER.with(|w| {
         let mut slot = w.borrow_mut();
         if slot.is_none() {
             *slot = Some(Watcher::new());
         }
-        slot.as_mut().unwrap().poll()
+        let watcher = slot.as_mut().unwrap();
+        for raw in &hooks {
+            let ok = watcher.ingest_hook(raw);
+        }
+        watcher.poll()
     });
     if views.is_empty() {
         return false;
@@ -1191,6 +1198,7 @@ fn main() {
             }
         }
         install_tray(hwnd);
+        hookpipe::spawn();
         let _ = SetTimer(hwnd, 1, 100, None);
         // 独立动画线程：40ms 发一次重绘消息，避免定时器被消息循环饿死
         {
