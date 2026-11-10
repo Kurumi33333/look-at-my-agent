@@ -1,0 +1,16 @@
+{
+  "_comment": "结构复用 disler/claude-code-hooks-multi-agent-observability 的 .claude/settings.json（MIT）。command 指向 AgentSignal 的 Rust 转发器，不依赖 Python/uv。",
+  "hooks": {
+    "SessionStart":       [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "UserPromptSubmit":   [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "PreToolUse":         [{ "matcher": "", "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "PostToolUse":        [{ "matcher": "", "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "PostToolUseFailure": [{ "matcher": "", "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "PermissionRequest":  [{ "matcher": "", "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "Notification":       [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "Stop":               [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "SubagentStart":      [{ "matcher": "", "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "SubagentStop":       [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "SessionEnd":         [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "_comment": "Codex hooks.json 结构参考 agent-hooks / codex-telegram-notifier，command 指向同一转发器。",
+  "hooks": {
+    "SessionStart":     [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "PreToolUse":       [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "PermissionRequest":[{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "Stop":             [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "Interrupt":        [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "SubagentStart":    [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }],
+    "SubagentStop":     [{ "hooks": [{ "type": "command", "command": "\"%LOCALAPPDATA%\\AgentSignal\\agent-signal-hook.exe\"" }] }]
+  }
+}
