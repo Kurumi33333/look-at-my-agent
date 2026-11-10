@@ -606,7 +606,7 @@ impl Watcher {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
-            let children = query_codex_child_ids();
+            let children: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut shown = 0usize;
             for t in query_codex_threads() {
                 if shown >= 8 {
@@ -615,9 +615,18 @@ impl Watcher {
                 if children.contains(&t.id) {
                     continue; // 子 Agent 不单独占灯
                 }
-                if now - t.updated_ms > 30 * 60 * 1000
-                    && classify_rollout(&t.rollout_path) != CodexLifecycle::Working
-                {
+                let window_min = std::env::var("LAMA_WINDOW_MIN")
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(30);
+                let recent = now - t.updated_ms <= window_min * 60 * 1000;
+                let hot = std::fs::metadata(&t.rollout_path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|x| x.elapsed().ok())
+                    .map(|d| d.as_secs() < 10 * 60)
+                    .unwrap_or(false);
+                if !recent && !hot {
                     continue;
                 }
                 if !t.rollout_path.exists() {

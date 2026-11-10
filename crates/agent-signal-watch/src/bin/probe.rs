@@ -3,7 +3,9 @@ use std::time::Duration;
 
 fn main() {
     let mut w = Watcher::new();
-    for i in 0..3 {
+    let once = std::env::args().any(|a| a == "--once");
+    let rounds = if once { 1 } else { 3 };
+    for i in 0..rounds {
         let views = w.poll();
         println!("--- poll {} : {} sessions ---", i + 1, views.len());
         for v in &views {
@@ -16,6 +18,8 @@ fn main() {
                 v.evidence
             );
         }
-        std::thread::sleep(Duration::from_secs(2));
+        if !once {
+            std::thread::sleep(Duration::from_secs(2));
+        }
     }
 }

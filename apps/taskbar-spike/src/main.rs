@@ -290,13 +290,14 @@ fn refresh_from_watch() -> bool {
     };
     let lights: Vec<Light> = if views.len() > 5 {
         // 会话过多时按 Agent 聚合，避免占满任务栏；悬停显示数量
+        // 需要用户处理的状态优先于“正在工作”：Failed > Waiting > Working
         let rank = |s: &UserStatus| match s {
-            UserStatus::Working => 4,
-            UserStatus::WaitingUser => 3,
-            UserStatus::Failed => 2,
-            UserStatus::Idle => 1,
-            UserStatus::Ended => 1,
-            UserStatus::Unknown => 0,
+            UserStatus::Failed => 5,
+            UserStatus::WaitingUser => 4,
+            UserStatus::Working => 3,
+            UserStatus::Idle => 2,
+            UserStatus::Ended => 2,
+            UserStatus::Unknown => 1,
         };
         let mut out = Vec::new();
         for prov in [CoreProvider::Claude, CoreProvider::Codex] {
@@ -1246,7 +1247,7 @@ fn main() {
         }
         install_tray(hwnd);
         hookpipe::spawn();
-        let _ = SetTimer(hwnd, 1, 100, None);
+        let _ = SetTimer(hwnd, 1, 500, None);
         // 独立动画线程：40ms 发一次重绘消息，避免定时器被消息循环饿死
         {
             let hwnd_copy = hwnd.0 as isize;
