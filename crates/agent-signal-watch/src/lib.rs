@@ -86,6 +86,62 @@ pub fn parse_claude_agents(json: &str) -> Vec<SessionView> {
         .collect()
 }
 
+/// 读取 Claude 官方的每进程注册表 `~/.claude/sessions/<pid>.json`
+/// （c9watch 的 session/detector.rs 也用这个作为会话身份的权威来源）。
+/// 返回近 10 分钟仍更新的条目；不启动任何子进程。
+pub fn query_claude_registry() -> Vec<SessionView> {
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let dir = PathBuf::from(home).join(".claude/sessions");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let Some(session_id) = v.get("sessionId").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let updated = v.get("updatedAt").and_then(|x| x.as_i64()).unwrap_or(0);
+        if updated > 0 && now_ms - updated > 10 * 60 * 1000 {
+            continue;
+        }
+        let status = map_official_status(
+            v.get("status").and_then(|x| x.as_str()).unwrap_or(""),
+            v.get("waitingFor").and_then(|x| x.as_str()),
+        );
+        out.push(SessionView {
+            provider: Provider::Claude,
+            session_id: session_id.to_string(),
+            name: v
+                .get("name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("Claude")
+                .to_string(),
+            cwd: v
+                .get("cwd")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            status,
+            evidence: "official: ~/.claude/sessions registry".into(),
+            pid: v.get("pid").and_then(|x| x.as_u64()).map(|x| x as u32),
+        });
+    }
+    out
+}
 /// 运行官方只读接口；失败返回 None（保留上一轮结果，不猜）
 pub fn query_claude_agents() -> Option<Vec<SessionView>> {
     // npm 安装的是 claude.cmd/ps1，需要经 cmd /C 调用
@@ -173,7 +229,11 @@ impl Watcher {
     }
     /// 一次轮询：官方接口 → JSONL → 合并快照
     pub fn poll(&mut self) -> Vec<SessionView> {
-        let official = query_claude_agents();
+        let mut official = query_claude_registry();
+        if official.is_empty() {
+            official = query_claude_agents().unwrap_or_default();
+        }
+        let official = Some(official);
         let mut official_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let Some(list) = &official {
             for v in list {
