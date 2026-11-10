@@ -615,7 +615,7 @@ impl Watcher {
                 if children.contains(&t.id) {
                     continue; // 子 Agent 不单独占灯
                 }
-                if now - t.updated_ms > 2 * 60 * 60 * 1000
+                if now - t.updated_ms > 30 * 60 * 1000
                     && classify_rollout(&t.rollout_path) != CodexLifecycle::Working
                 {
                     continue;
@@ -960,8 +960,10 @@ pub fn query_codex_threads() -> Vec<CodexThread> {
     };
     let _ = conn.pragma_update(None, "query_only", true);
     let Ok(mut stmt) = conn.prepare(
-        "select id, rollout_path, cwd, coalesce(nullif(title,''), name, ''), updated_at_ms \
-         from threads where archived = 0 order by updated_at_ms desc limit 30",
+        "select id, coalesce(rollout_path,''), coalesce(cwd,''), coalesce(nullif(title,''), name, ''), \
+         cast(coalesce(updated_at_ms,0) as integer) from threads where archived = 0 \
+         and coalesce(thread_source,'') <> 'subagent' and agent_role is null \
+         order by updated_at_ms desc limit 30",
     ) else {
         return Vec::new();
     };
@@ -1164,6 +1166,37 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].status, UserStatus::Idle);
         assert_eq!(v[0].session_id, "s1");
+    }
+
+    #[test]
+    fn rollout_lifecycle_classification() {
+        let dir = std::env::temp_dir().join(format!("as-life-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, typ: &str| {
+            let p = dir.join(name);
+            let line = format!(
+                "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"{typ}\",\"turn_id\":\"t\"}}}}\n"
+            );
+            std::fs::write(&p, line).unwrap();
+            p
+        };
+        assert_eq!(
+            classify_rollout(&write("a.jsonl", "task_started")),
+            CodexLifecycle::Working
+        );
+        assert_eq!(
+            classify_rollout(&write("b.jsonl", "task_complete")),
+            CodexLifecycle::Completed
+        );
+        assert_eq!(
+            classify_rollout(&write("c.jsonl", "turn_aborted")),
+            CodexLifecycle::Aborted
+        );
+        let none = dir.join("d.jsonl");
+        std::fs::write(&none, "{\"type\":\"response_item\"}\n").unwrap();
+        assert_eq!(classify_rollout(&none), CodexLifecycle::Unknown);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

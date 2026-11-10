@@ -192,6 +192,7 @@ thread_local! {
     static LIGHTS: std::cell::RefCell<Vec<Light>> = std::cell::RefCell::new(seed_lights());
     static WATCHER: std::cell::RefCell<Option<Watcher>> = const { std::cell::RefCell::new(None) };
     static LAST_POLL: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
+    static LAST_N: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static HOVER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static PINNED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static FLYOUT: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
