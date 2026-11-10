@@ -20,6 +20,7 @@ use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
+        Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE},
         Graphics::Gdi::{
             BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
             CreateFontIndirectW, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush,
@@ -280,6 +281,7 @@ fn refresh_from_watch() -> bool {
     if views.is_empty() {
         return false;
     }
+    SESSIONS.with(|s| *s.borrow_mut() = views.clone());
     let single = |v: &agent_signal_watch::SessionView| -> Light {
         let project = std::path::Path::new(&v.cwd)
             .file_name()
@@ -734,6 +736,30 @@ unsafe fn flyout(hinstance: windows::Win32::Foundation::HINSTANCE) -> HWND {
         None,
     )
     .unwrap();
+    // Windows 11 Fluent：圆角 + 深色标题栏语义 + DWM 阴影（不依赖自绘透明）
+    unsafe {
+        let corner = 2i32; // DWMWCP_ROUND
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWINDOWATTRIBUTE(33),
+            &corner as *const i32 as *const _,
+            4,
+        );
+        let dark = i32::from(is_dark_theme());
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWINDOWATTRIBUTE(20), // USE_IMMERSIVE_DARK_MODE
+            &dark as *const i32 as *const _,
+            4,
+        );
+        let margins = windows::Win32::UI::Controls::MARGINS {
+            cxLeftWidth: 1,
+            cxRightWidth: 1,
+            cyTopHeight: 1,
+            cyBottomHeight: 1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(h, &margins);
+    }
     FLYOUT.with(|v| v.set(Some(h)));
     h
 }
@@ -791,20 +817,37 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         let _ = GetClientRect(hwnd, &mut rc);
         let (cw, ch) = (rc.right, rc.bottom);
         SetBkMode(dc, BACKGROUND_MODE(1));
+        let dark = is_dark_theme();
+        let bg_color = if dark {
+            rgb(32, 32, 32)
+        } else {
+            rgb(243, 243, 243)
+        };
+        let border_color = if dark {
+            rgb(64, 64, 64)
+        } else {
+            rgb(214, 214, 214)
+        };
 
-        // 白底 + 1px 边
-        let bg = CreateSolidBrush(rgb(255, 255, 255));
+        // 主题底 + 1px 边
+        let bg = CreateSolidBrush(bg_color);
         let o = SelectObject(dc, bg);
         let _ = Rectangle(dc, 0, 0, cw, ch);
         SelectObject(dc, o);
         let _ = DeleteObject(bg);
-        let pen = CreatePen(PEN_STYLE(0), 1, COLORREF(GetSysColor(SYS_COLOR_INDEX(16))));
+        let pen = CreatePen(PEN_STYLE(0), 1, border_color);
         let op = SelectObject(dc, pen);
         let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
         let _ = Rectangle(dc, 0, 0, cw, ch);
         SelectObject(dc, ob);
         SelectObject(dc, op);
         let _ = DeleteObject(pen);
+
+        if PINNED.with(|v| v.get()).is_some() {
+            paint_session_list(dc, cw, ch);
+            let _ = EndPaint(hwnd, &ps);
+            return LRESULT(0);
+        }
 
         if let Some(i) = PINNED.with(|v| v.get()).or_else(|| HOVER.with(|v| v.get())) {
             LIGHTS.with(|lights| {
@@ -844,7 +887,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         w!("Microsoft YaHei UI"),
                     );
                     let of = SelectObject(dc, f_title);
-                    SetTextColor(dc, rgb(28, 32, 41));
+                    SetTextColor(dc, rgb(235, 235, 235));
                     let title: Vec<u16> = format!("{} · {}", li.provider, li.project)
                         .encode_utf16()
                         .collect();
@@ -935,22 +978,180 @@ fn wrap_px(dc: HDC, s: &str, max_px: i32, max_lines: usize) -> Vec<String> {
     }
     lines
 }
+fn ago_text(ms: i64) -> String {
+    if ms <= 0 {
+        return "时间未知".into();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let secs = ((now - ms).max(0)) / 1000;
+    if secs < 60 {
+        "刚刚".into()
+    } else if secs < 3600 {
+        format!("{} 分钟前", secs / 60)
+    } else {
+        format!("{} 小时前", secs / 3600)
+    }
+}
+
+fn paint_session_list(dc: HDC, cw: i32, ch: i32) {
+    SESSIONS.with(|sessions| {
+        let sessions = sessions.borrow();
+        if sessions.is_empty() {
+            return;
+        }
+        let pad = sc(12);
+        unsafe {
+            let f_small = CreateFontW(
+                -sc(12),
+                0,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                w!("Microsoft YaHei UI"),
+            );
+            let f_small = CreateFontW(
+                -sc(10),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                w!("Microsoft YaHei UI"),
+            );
+            let f_small = CreateFontW(
+                -sc(9),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                w!("Microsoft YaHei UI"),
+            );
+            let mut order: Vec<usize> = (0..sessions.len()).collect();
+            order.sort_by_key(|i| agg_rank(&sessions[*i].status));
+            let shown = order.len().min(((ch - sc(40)) / sc(40)).max(1) as usize);
+
+            let of = SelectObject(dc, f_small);
+            SetTextColor(dc, rgb(235, 235, 235));
+            let head: Vec<u16> = format!("Agent 会话 · {}", shown).encode_utf16().collect();
+            let _ = TextOutW(dc, pad, sc(8), &head);
+
+            let _ = SelectObject(dc, f_small);
+            let mut y = sc(32);
+            for &idx in order.iter().take(shown) {
+                let s = &sessions[idx];
+                let dot = CreateSolidBrush(Status::from(s.status).color());
+                let od = SelectObject(dc, dot);
+                let _ = windows::Win32::Graphics::Gdi::Ellipse(
+                    dc,
+                    pad,
+                    y + sc(3),
+                    pad + sc(8),
+                    y + sc(11),
+                );
+                SelectObject(dc, od);
+                let _ = DeleteObject(dot);
+
+                SetTextColor(dc, rgb(235, 235, 235));
+                let project = std::path::Path::new(&s.cwd)
+                    .file_name()
+                    .and_then(|x| x.to_str())
+                    .unwrap_or("session");
+                let title: Vec<u16> = format!("{:?} · {}", s.provider, project)
+                    .encode_utf16()
+                    .collect();
+                let _ = TextOutW(dc, pad + sc(14), y, &title);
+
+                let _ = SelectObject(dc, f_small);
+                SetTextColor(dc, rgb(110, 118, 132));
+                let sub: Vec<u16> = format!(
+                    "{} · 最近 {}",
+                    Status::from(s.status).text(),
+                    ago_text(s.updated_ms)
+                )
+                .encode_utf16()
+                .collect();
+                let _ = TextOutW(dc, pad + sc(14), y + sc(17), &sub);
+                let _ = SelectObject(dc, f_small);
+                y += sc(40);
+            }
+            SelectObject(dc, of);
+            let _ = DeleteObject(f_small);
+            let _ = DeleteObject(f_small);
+            let _ = DeleteObject(f_small);
+        }
+    });
+}
+
+fn is_dark_theme() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    unsafe {
+        let mut value: u32 = 1;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let ok = RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut _),
+            Some(&mut size),
+        );
+        ok.is_ok() && value == 0
+    }
+}
+
 fn show_flyout(parent: HWND, lamp: usize) {
+    eprintln!("[flyout] begin lamp={lamp}");
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
         let h = flyout(hinst.into());
+        let pinned = PINNED.with(|v| v.get()).is_some();
+        let (fw, fh) = if pinned {
+            let n = SESSIONS.with(|s| s.borrow().len()).clamp(1, 8);
+            (sc(300), sc(36) + n as i32 * sc(44) + sc(16))
+        } else {
+            (fly_w(), fly_h())
+        };
         let mut pr = RECT::default();
         let _ = GetWindowRect(parent, &mut pr);
-        let mut x = pr.left + lamp_x(lamp) - fly_w() / 2;
-        let y = pr.top - fly_h() - 6;
+        let mut x = pr.left + lamp_x(lamp) - fw / 2;
+        let mut y = pr.top - fh - 6;
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if GetMonitorInfoW(MonitorFromWindow(parent, Default::default()), &mut mi).as_bool() {
-            x = x.max(mi.rcWork.left + 4).min(mi.rcWork.right - fly_w() - 4);
+            x = x.max(mi.rcWork.left + 4).min(mi.rcWork.right - fw - 4);
+            y = y.max(mi.rcWork.top + 4);
         }
-        let _ = SetWindowPos(h, HWND_TOPMOST, x, y, fly_w(), fly_h(), SWP_NOACTIVATE);
+        eprintln!("[flyout] hwnd={h:?} rect={x},{y},{fw}x{fh} pinned={pinned}");
+        let _ = SetWindowPos(h, HWND_TOPMOST, x, y, fw, fh, SWP_NOACTIVATE);
         let _ = ShowWindow(h, SW_SHOWDEFAULT);
         let _ = InvalidateRect(h, None, true);
     }
@@ -1049,6 +1250,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_MOUSEMOVE => {
             let x = (l.0 & 0xffff) as i16 as i32;
             let hit = lamp_at(x);
+            eprintln!("[mouse] x={x} hit={hit:?}");
             if HOVER.with(|v| v.get()) != hit {
                 HOVER.with(|v| v.set(hit));
                 match hit {
@@ -1061,8 +1263,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         WM_LBUTTONUP => {
             let x = (l.0 & 0xffff) as i16 as i32;
+            eprintln!("[click] x={x} hit={:?}", lamp_at(x));
             if let Some(i) = lamp_at(x) {
-                show_flyout(hwnd, i);
+                if PINNED.with(|v| v.get()) == Some(i) {
+                    PINNED.with(|v| v.set(None));
+                    HOVER.with(|v| v.set(None));
+                    hide_flyout();
+                } else {
+                    PINNED.with(|v| v.set(Some(i)));
+                    show_flyout(hwnd, i);
+                }
             }
             LRESULT(0)
         }

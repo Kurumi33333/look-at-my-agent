@@ -31,6 +31,7 @@ pub struct SessionView {
     pub status: UserStatus,
     pub evidence: String,
     pub pid: Option<u32>,
+    pub updated_ms: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,6 +83,7 @@ pub fn parse_claude_agents(json: &str) -> Vec<SessionView> {
                 status,
                 evidence: "official: claude agents".into(),
                 pid: a.pid,
+                updated_ms: 0,
             })
         })
         .collect()
@@ -241,6 +243,7 @@ fn query_registry_at(dir: &Path) -> Vec<SessionView> {
             status,
             evidence: evidence.into(),
             pid: if pid == 0 { None } else { Some(pid) },
+            updated_ms: updated,
         });
     }
     out
@@ -345,6 +348,9 @@ impl Watcher {
         if let Some(list) = &official {
             for v in list {
                 official_ids.insert(v.session_id.clone());
+                if v.updated_ms > 0 {
+                    self.updated.insert(v.session_id.clone(), v.updated_ms);
+                }
             }
             self.last_official_ok = true;
             for v in list.iter().cloned() {
@@ -403,6 +409,11 @@ impl Watcher {
                     status: s.status,
                     evidence: s.reason,
                     pid,
+                    updated_ms: self
+                        .updated
+                        .get(&s.identity.session_id)
+                        .copied()
+                        .unwrap_or(0),
                 }
             })
             .collect();
@@ -635,7 +646,7 @@ impl Watcher {
                     if included >= 8 {
                         break;
                     }
-                    add_codex_thread(&mut self.meta, &mut self.files, t);
+                    add_codex_thread(&mut self.meta, &mut self.files, &mut self.updated, t);
                     included += 1;
                 } else {
                     deferred.push(t);
@@ -648,7 +659,7 @@ impl Watcher {
                     break;
                 }
                 if classify_rollout(&t.rollout_path) == CodexLifecycle::Working {
-                    add_codex_thread(&mut self.meta, &mut self.files, t);
+                    add_codex_thread(&mut self.meta, &mut self.files, &mut self.updated, t);
                     included += 1;
                 }
             }
@@ -968,6 +979,7 @@ pub struct CodexThread {
 fn add_codex_thread(
     meta: &mut HashMap<String, (String, String, Option<u32>)>,
     files: &mut Vec<(PathBuf, Provider)>,
+    updated: &mut HashMap<String, i64>,
     t: &CodexThread,
 ) {
     let stem = t
@@ -977,6 +989,7 @@ fn add_codex_thread(
         .unwrap_or("codex")
         .to_string();
     let cwd = t.cwd.trim_start_matches("\\\\?\\").to_string();
+    updated.insert(stem.clone(), t.updated_ms);
     meta.insert(stem, (t.title.clone(), cwd, None));
     files.push((t.rollout_path.clone(), Provider::Codex));
 }
