@@ -277,6 +277,7 @@ pub struct Watcher {
     official_ids: std::collections::HashSet<String>,
     official_status: HashMap<String, UserStatus>,
     codex_open: std::collections::HashSet<String>,
+    updated: HashMap<String, i64>,
     seq: u64,
     last_official_ok: bool,
 }
@@ -292,6 +293,7 @@ impl Watcher {
             official_ids: std::collections::HashSet::new(),
             official_status: HashMap::new(),
             codex_open: std::collections::HashSet::new(),
+            updated: HashMap::new(),
             seq: 0,
             last_official_ok: false,
         }

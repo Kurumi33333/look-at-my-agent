@@ -197,6 +197,8 @@ thread_local! {
     static HOVER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static PINNED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static FLYOUT: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
+    static SESSIONS: std::cell::RefCell<Vec<agent_signal_watch::SessionView>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     static MAIN: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
     static TASKBAR_MSG: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
