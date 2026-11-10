@@ -115,6 +115,8 @@ pub struct Watcher {
     files: Vec<(PathBuf, Provider)>,
     last_scan: std::time::Instant,
     meta: HashMap<String, (String, String, Option<u32>)>, // session -> (name, cwd, pid)
+    official_ids: std::collections::HashSet<String>,
+    official_status: HashMap<String, UserStatus>,
     seq: u64,
     last_official_ok: bool,
 }
@@ -127,6 +129,8 @@ impl Watcher {
             files: Vec::new(),
             last_scan: std::time::Instant::now() - std::time::Duration::from_secs(120),
             meta: HashMap::new(),
+            official_ids: std::collections::HashSet::new(),
+            official_status: HashMap::new(),
             seq: 0,
             last_official_ok: false,
         }
@@ -235,6 +239,14 @@ impl Watcher {
     }
 
     fn push_official(&mut self, v: SessionView) {
+        // Step 2：状态未变化就不重复发事件，避免 turn 每 2 秒被重置
+        if let Some(prev) = self.official_status.get(&v.session_id) {
+            if *prev == v.status {
+                return;
+            }
+        }
+        self.official_status.insert(v.session_id.clone(), v.status);
+
         let id = SessionIdentity {
             provider: v.provider,
             device_id: "local".into(),
@@ -482,30 +494,8 @@ impl Watcher {
             run.turn_id = None;
             run.observation_id = format!("jsonl:{}:bootstrap-run", session);
             let _ = self.collector.ingest(&run);
-            if provider == Provider::Codex {
-                let mut prompt = AgentEvent::new(
-                    SessionIdentity {
-                        provider,
-                        device_id: "local".into(),
-                        config_root: "default".into(),
-                        session_id: session.clone(),
-                    },
-                    EventKind::PromptSubmitted,
-                    EventSource::Transcript,
-                );
-                prompt.run_id = Some("log-run".into());
-                prompt.turn_id = Some("log-turn".into());
-                prompt.observation_id = format!("jsonl:{}:bootstrap-prompt", session);
-                let _ = self.collector.ingest(&prompt);
-            }
-            self.seq += 1;
-            let mut prompt =
-                AgentEvent::new(id, EventKind::PromptSubmitted, EventSource::Transcript);
-            prompt.run_id = Some("log-run".into());
-            prompt.turn_id = Some("log-turn".into());
-            prompt.observation_id = format!("jsonl:{}:bootstrap-prompt", session);
-            let _ = self.collector.ingest(&prompt);
         }
+
         let mut consumed = 0usize;
         for line in data.split_inclusive(|b| *b == b'\n') {
             if !line.ends_with(b"\n") {
