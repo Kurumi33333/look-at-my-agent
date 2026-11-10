@@ -1125,6 +1125,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 }
                 if !over_strip && !over_tip {
                     hide_flyout();
+                    PINNED.with(|v| v.set(None));
                     HOVER.with(|v| v.set(None));
                 }
             }
