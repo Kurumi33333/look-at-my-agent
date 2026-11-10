@@ -193,6 +193,7 @@ thread_local! {
     static WATCHER: std::cell::RefCell<Option<Watcher>> = const { std::cell::RefCell::new(None) };
     static LAST_POLL: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
     static LAST_N: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ANIMATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static HOVER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static PINNED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static FLYOUT: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
@@ -260,37 +261,82 @@ fn refresh_from_watch() -> bool {
     if views.is_empty() {
         return false;
     }
-    let lights: Vec<Light> = views
-        .into_iter()
-        .take(5)
-        .map(|v| {
-            let project = std::path::Path::new(&v.cwd)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("session")
-                .to_string();
-            let s = &v.session_id;
-            let short = if s.len() > 12 {
-                format!("{}…{}", &s[..4], &s[s.len() - 4..])
+    let single = |v: &agent_signal_watch::SessionView| -> Light {
+        let project = std::path::Path::new(&v.cwd)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("session")
+            .to_string();
+        let s = &v.session_id;
+        let short = if s.len() > 12 {
+            format!("{}…{}", &s[..4], &s[s.len() - 4..])
+        } else {
+            s.clone()
+        };
+        Light {
+            provider: format!("{:?}", v.provider),
+            mark: if v.provider == CoreProvider::Claude {
+                "claude".into()
             } else {
-                s.clone()
-            };
-            Light {
-                provider: format!("{:?}", v.provider),
-                mark: if v.provider == CoreProvider::Claude {
+                "codex".into()
+            },
+            project,
+            session_short: short,
+            status: Status::from(v.status),
+            evidence: v.evidence.clone(),
+            ago: String::new(),
+            stale: false,
+        }
+    };
+    let lights: Vec<Light> = if views.len() > 5 {
+        // 会话过多时按 Agent 聚合，避免占满任务栏；悬停显示数量
+        let rank = |s: &UserStatus| match s {
+            UserStatus::Working => 4,
+            UserStatus::WaitingUser => 3,
+            UserStatus::Failed => 2,
+            UserStatus::Idle => 1,
+            UserStatus::Ended => 1,
+            UserStatus::Unknown => 0,
+        };
+        let mut out = Vec::new();
+        for prov in [CoreProvider::Claude, CoreProvider::Codex] {
+            let group: Vec<&agent_signal_watch::SessionView> =
+                views.iter().filter(|v| v.provider == prov).collect();
+            if group.is_empty() {
+                continue;
+            }
+            let worst = group
+                .iter()
+                .map(|v| v.status)
+                .max_by_key(|s| rank(s))
+                .unwrap_or(UserStatus::Unknown);
+            out.push(Light {
+                provider: format!("{prov:?}"),
+                mark: if prov == CoreProvider::Claude {
                     "claude".into()
                 } else {
                     "codex".into()
                 },
-                project,
-                session_short: short,
-                status: Status::from(v.status),
-                evidence: v.evidence,
+                project: format!(
+                    "{} ×{} 会话",
+                    if prov == CoreProvider::Claude {
+                        "Claude"
+                    } else {
+                        "Codex"
+                    },
+                    group.len()
+                ),
+                session_short: format!("×{}", group.len()),
+                status: Status::from(worst),
+                evidence: "会话较多，已按 Agent 聚合；展开请见右键菜单".into(),
                 ago: String::new(),
                 stale: false,
-            }
-        })
-        .collect();
+            });
+        }
+        out
+    } else {
+        views.iter().map(single).collect()
+    };
     LIGHTS.with(|l| *l.borrow_mut() = lights);
     true
 }
@@ -1205,7 +1251,7 @@ fn main() {
         {
             let hwnd_copy = hwnd.0 as isize;
             std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(66));
+                std::thread::sleep(std::time::Duration::from_millis(100));
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                         HWND(hwnd_copy as *mut _),

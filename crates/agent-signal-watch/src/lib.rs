@@ -938,6 +938,7 @@ fn map_codex(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
     Some(())
 }
 
+#[derive(Clone)]
 pub struct CodexThread {
     pub id: String,
     pub rollout_path: PathBuf,
@@ -992,6 +993,41 @@ pub enum CodexLifecycle {
 /// 从 rollout 尾部按 64KB → 512KB → 4MB 逐级放大，找最近一条生命周期事件。
 /// 找不到就 Unknown——绝不把“没看到”当成 idle。
 pub fn classify_rollout(path: &Path) -> CodexLifecycle {
+    use std::sync::Mutex;
+    static CACHE: Mutex<
+        Option<std::collections::HashMap<std::path::PathBuf, (u64, u64, CodexLifecycle)>>,
+    > = Mutex::new(None);
+    let sig = std::fs::metadata(path)
+        .ok()
+        .map(|m| {
+            (
+                m.len(),
+                m.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+            )
+        })
+        .unwrap_or((0, 0));
+    if let Ok(g) = CACHE.lock() {
+        if let Some(map) = g.as_ref() {
+            if let Some((len, mtime, state)) = map.get(path) {
+                if *len == sig.0 && *mtime == sig.1 {
+                    return *state;
+                }
+            }
+        }
+    }
+    let state = classify_rollout_inner(path);
+    if let Ok(mut g) = CACHE.lock() {
+        g.get_or_insert_with(std::collections::HashMap::new)
+            .insert(path.to_path_buf(), (sig.0, sig.1, state));
+    }
+    state
+}
+
+fn classify_rollout_inner(path: &Path) -> CodexLifecycle {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = open_shared(path) else {
         return CodexLifecycle::Unknown;
