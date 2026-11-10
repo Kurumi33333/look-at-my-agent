@@ -195,6 +195,7 @@ thread_local! {
     static LAST_POLL: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
     static LAST_N: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ANIMATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static SUPPRESS_HOVER: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
     static HOVER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static PINNED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static FLYOUT: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
@@ -887,7 +888,14 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         w!("Microsoft YaHei UI"),
                     );
                     let of = SelectObject(dc, f_title);
-                    SetTextColor(dc, rgb(235, 235, 235));
+                    SetTextColor(
+                        dc,
+                        if dark {
+                            rgb(235, 235, 235)
+                        } else {
+                            rgb(28, 32, 41)
+                        },
+                    );
                     let title: Vec<u16> = format!("{} · {}", li.provider, li.project)
                         .encode_utf16()
                         .collect();
@@ -1003,6 +1011,7 @@ fn paint_session_list(dc: HDC, cw: i32, ch: i32) {
             return;
         }
         let pad = sc(12);
+        let dark = is_dark_theme();
         unsafe {
             let f_small = CreateFontW(
                 -sc(12),
@@ -1053,11 +1062,18 @@ fn paint_session_list(dc: HDC, cw: i32, ch: i32) {
                 w!("Microsoft YaHei UI"),
             );
             let mut order: Vec<usize> = (0..sessions.len()).collect();
-            order.sort_by_key(|i| agg_rank(&sessions[*i].status));
+            order.sort_by_key(|i| std::cmp::Reverse(agg_rank(&sessions[*i].status)));
             let shown = order.len().min(((ch - sc(40)) / sc(40)).max(1) as usize);
 
             let of = SelectObject(dc, f_small);
-            SetTextColor(dc, rgb(235, 235, 235));
+            SetTextColor(
+                dc,
+                if dark {
+                    rgb(235, 235, 235)
+                } else {
+                    rgb(28, 32, 41)
+                },
+            );
             let head: Vec<u16> = format!("Agent 会话 · {}", shown).encode_utf16().collect();
             let _ = TextOutW(dc, pad, sc(8), &head);
 
@@ -1077,7 +1093,14 @@ fn paint_session_list(dc: HDC, cw: i32, ch: i32) {
                 SelectObject(dc, od);
                 let _ = DeleteObject(dot);
 
-                SetTextColor(dc, rgb(235, 235, 235));
+                SetTextColor(
+                    dc,
+                    if dark {
+                        rgb(235, 235, 235)
+                    } else {
+                        rgb(28, 32, 41)
+                    },
+                );
                 let project = std::path::Path::new(&s.cwd)
                     .file_name()
                     .and_then(|x| x.to_str())
@@ -1109,6 +1132,14 @@ fn paint_session_list(dc: HDC, cw: i32, ch: i32) {
 }
 
 fn is_dark_theme() -> bool {
+    if let Ok(v) = std::env::var("LAMA_THEME") {
+        if v.eq_ignore_ascii_case("light") {
+            return false;
+        }
+        if v.eq_ignore_ascii_case("dark") {
+            return true;
+        }
+    }
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     unsafe {
         let mut value: u32 = 1;
