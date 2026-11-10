@@ -19,7 +19,7 @@ use std::process::Command;
 
 const TAIL_BYTES: u64 = 256 * 1024;
 const JSONL_MAX_AGE_SECS: u64 = 30 * 60;
-const CODEX_MAX_AGE_SECS: u64 = 6 * 60 * 60;
+const CODEX_MAX_AGE_SECS: u64 = 10 * 60;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionView {
@@ -553,6 +553,8 @@ impl Watcher {
     }
 
     fn discover_jsonl(&mut self) {
+        let codex_alive = codex_process_alive();
+        let codex_names = load_codex_names();
         self.files.clear();
         let home = std::env::var("USERPROFILE").unwrap_or_default();
         let roots = [
@@ -865,6 +867,79 @@ fn map_codex(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
         _ => return None,
     }
     Some(())
+}
+
+fn id_from_stem(stem: &str) -> Option<String> {
+    let parts: Vec<&str> = stem.split('-').collect();
+    if parts.len() >= 5 {
+        Some(parts[parts.len() - 5..].join("-"))
+    } else {
+        None
+    }
+}
+
+/// 读取 `~/.codex/session_index.jsonl` 的 thread_name（官方索引）
+fn load_codex_names() -> std::collections::HashMap<String, String> {
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let path = PathBuf::from(home).join(".codex/session_index.jsonl");
+    let mut out = std::collections::HashMap::new();
+    if let Ok(text) = std::fs::read_to_string(path) {
+        for line in text.lines() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                if let (Some(id), Some(name)) = (
+                    v.get("id").and_then(|x| x.as_str()),
+                    v.get("thread_name").and_then(|x| x.as_str()),
+                ) {
+                    out.insert(id.to_string(), name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 是否有 Codex 进程在运行（codex.exe / codex app-server 均为此名）
+#[cfg(windows)]
+fn codex_process_alive() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|c| *c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if name.eq_ignore_ascii_case("codex.exe") {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+fn codex_process_alive() -> bool {
+    false
 }
 
 #[cfg(test)]
