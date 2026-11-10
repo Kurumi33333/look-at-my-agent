@@ -1127,7 +1127,6 @@ fn is_dark_theme() -> bool {
 }
 
 fn show_flyout(parent: HWND, lamp: usize) {
-    eprintln!("[flyout] begin lamp={lamp}");
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
         let h = flyout(hinst.into());
@@ -1150,7 +1149,6 @@ fn show_flyout(parent: HWND, lamp: usize) {
             x = x.max(mi.rcWork.left + 4).min(mi.rcWork.right - fw - 4);
             y = y.max(mi.rcWork.top + 4);
         }
-        eprintln!("[flyout] hwnd={h:?} rect={x},{y},{fw}x{fh} pinned={pinned}");
         let _ = SetWindowPos(h, HWND_TOPMOST, x, y, fw, fh, SWP_NOACTIVATE);
         let _ = ShowWindow(h, SW_SHOWDEFAULT);
         let _ = InvalidateRect(h, None, true);
@@ -1250,7 +1248,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_MOUSEMOVE => {
             let x = (l.0 & 0xffff) as i16 as i32;
             let hit = lamp_at(x);
-            eprintln!("[mouse] x={x} hit={hit:?}");
             if HOVER.with(|v| v.get()) != hit {
                 HOVER.with(|v| v.set(hit));
                 match hit {
@@ -1263,7 +1260,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         WM_LBUTTONUP => {
             let x = (l.0 & 0xffff) as i16 as i32;
-            eprintln!("[click] x={x} hit={:?}", lamp_at(x));
             if let Some(i) = lamp_at(x) {
                 if PINNED.with(|v| v.get()) == Some(i) {
                     PINNED.with(|v| v.set(None));
