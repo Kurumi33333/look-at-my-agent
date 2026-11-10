@@ -1,0 +1,7 @@
+{
+  "name": "codex-ws-probe",
+  "private": true,
+  "version": "0.1.0",
+  "description": "只读验证：通过 codex app-server proxy 以 WebSocket 连接本机 app-server",
+  "dependencies": { "ws": "^8.18.0" }
+}
