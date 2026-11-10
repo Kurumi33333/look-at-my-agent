@@ -86,13 +86,89 @@ pub fn parse_claude_agents(json: &str) -> Vec<SessionView> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Liveness {
+    Alive,
+    Dead,
+    Unknown,
+}
+
+/// 进程存活 + 状态分类。规则：
+/// - 活着：用注册表状态
+/// - 已死：不判 Ended（可能只是 CLI 退出），一律 Unknown
+/// - 无法确认：Unknown
+fn classify(liveness: Liveness, kind: &str, status: UserStatus) -> (UserStatus, &'static str) {
+    match liveness {
+        Liveness::Alive => match status {
+            UserStatus::Unknown => (UserStatus::Unknown, "进程存活，但注册表状态未知"),
+            _ => (status, "official: registry + process verified"),
+        },
+        Liveness::Dead => {
+            if kind.eq_ignore_ascii_case("background") {
+                (UserStatus::Unknown, "后台任务进程已退出，完成状态未知")
+            } else {
+                (UserStatus::Unknown, "进程已退出，未见明确结束事件")
+            }
+        }
+        Liveness::Unknown => (UserStatus::Unknown, "无法确认进程身份，保留 Unknown"),
+    }
+}
+
+#[cfg(windows)]
+fn process_liveness(pid: u32, expected_start: Option<u64>) -> Liveness {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) if !h.is_invalid() => {
+                let mut created = FILETIME::default();
+                let mut exit = FILETIME::default();
+                let mut kernel = FILETIME::default();
+                let mut user = FILETIME::default();
+                let ok =
+                    GetProcessTimes(h, &mut created, &mut exit, &mut kernel, &mut user).is_ok();
+                let _ = CloseHandle(h);
+                if !ok {
+                    return Liveness::Unknown;
+                }
+                let actual = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
+                if let Some(expected) = expected_start {
+                    if expected > 0 && actual != expected {
+                        return Liveness::Dead; // PID 已被复用
+                    }
+                }
+                Liveness::Alive
+            }
+            Err(e) => {
+                if (e.code().0 & 0xFFFF) == 87 {
+                    Liveness::Dead // ERROR_INVALID_PARAMETER：进程不存在
+                } else {
+                    Liveness::Unknown
+                }
+            }
+            _ => Liveness::Unknown,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn process_liveness(_pid: u32, _expected: Option<u64>) -> Liveness {
+    Liveness::Unknown
+}
+
 /// 读取 Claude 官方的每进程注册表 `~/.claude/sessions/<pid>.json`
-/// （c9watch 的 session/detector.rs 也用这个作为会话身份的权威来源）。
-/// 返回近 10 分钟仍更新的条目；不启动任何子进程。
+/// （c9watch session/detector.rs 同款来源）。不启动任何子进程。
+/// 存活校验：PID + 进程创建时间（procStart），防止 PID 复用。
 pub fn query_claude_registry() -> Vec<SessionView> {
     let home = std::env::var("USERPROFILE").unwrap_or_default();
     let dir = PathBuf::from(home).join(".claude/sessions");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    query_registry_at(&dir)
+}
+
+fn query_registry_at(dir: &Path) -> Vec<SessionView> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let now_ms = std::time::SystemTime::now()
@@ -114,14 +190,40 @@ pub fn query_claude_registry() -> Vec<SessionView> {
         let Some(session_id) = v.get("sessionId").and_then(|x| x.as_str()) else {
             continue;
         };
+        let pid = v
+            .get("pid")
+            .and_then(|x| x.as_u64())
+            .map(|x| x as u32)
+            .unwrap_or(0);
+        let expected_start = v
+            .get("procStart")
+            .and_then(|x| x.as_str())
+            .and_then(|s| s.parse::<u64>().ok());
+        let kind = v
+            .get("kind")
+            .and_then(|x| x.as_str())
+            .unwrap_or("interactive");
         let updated = v.get("updatedAt").and_then(|x| x.as_i64()).unwrap_or(0);
-        if updated > 0 && now_ms - updated > 10 * 60 * 1000 {
+
+        let liveness = if pid == 0 {
+            Liveness::Unknown
+        } else {
+            process_liveness(pid, expected_start)
+        };
+
+        // 已死且注册表也很久没更新 → 清理；活着则不管多久都保留
+        if liveness == Liveness::Dead && updated > 0 && now_ms - updated > 10 * 60 * 1000 {
             continue;
         }
-        let status = map_official_status(
+        if liveness == Liveness::Unknown && updated > 0 && now_ms - updated > 10 * 60 * 1000 {
+            continue;
+        }
+
+        let registry_status = map_official_status(
             v.get("status").and_then(|x| x.as_str()).unwrap_or(""),
             v.get("waitingFor").and_then(|x| x.as_str()),
         );
+        let (status, evidence) = classify(liveness, kind, registry_status);
         out.push(SessionView {
             provider: Provider::Claude,
             session_id: session_id.to_string(),
@@ -136,8 +238,8 @@ pub fn query_claude_registry() -> Vec<SessionView> {
                 .unwrap_or("")
                 .to_string(),
             status,
-            evidence: "official: ~/.claude/sessions registry".into(),
-            pid: v.get("pid").and_then(|x| x.as_u64()).map(|x| x as u32),
+            evidence: evidence.into(),
+            pid: if pid == 0 { None } else { Some(pid) },
         });
     }
     out
@@ -433,7 +535,20 @@ impl Watcher {
                     EventSource::Hook,
                 ));
             }
-            _ => {}
+            _ => {
+                // Unknown：先把回合建立起来，再发证据过期，避免旧的绿/黄状态残留
+                let _ = self
+                    .collector
+                    .ingest(&ev(EventKind::RunStarted, "run", EventSource::Hook));
+                let _ =
+                    self.collector
+                        .ingest(&ev(EventKind::PromptSubmitted, "p", EventSource::Hook));
+                let _ = self.collector.ingest(&ev(
+                    EventKind::EvidenceExpired,
+                    "expired",
+                    EventSource::Hook,
+                ));
+            }
         }
     }
 
@@ -782,6 +897,65 @@ mod tests {
     #[test]
     fn unknown_json_is_empty() {
         assert!(parse_claude_agents("not json").is_empty());
+    }
+
+    #[test]
+    fn registry_dead_pid_is_unknown() {
+        let dir = std::env::temp_dir().join(format!("as-reg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let json = format!(
+            r#"{{"pid":999999,"sessionId":"dead-1","cwd":"D:\\x","kind":"interactive","status":"busy","updatedAt":{now}}}"#
+        );
+        std::fs::write(dir.join("999999.json"), json).unwrap();
+        let views = query_registry_at(&dir);
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].status, UserStatus::Unknown);
+        assert!(views[0].evidence.contains("进程已退出"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registry_pid_reuse_is_unknown() {
+        let dir = std::env::temp_dir().join(format!("as-reg-reuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let json = format!(
+            r#"{{"pid":{},"sessionId":"reuse-1","cwd":"D:\\x","kind":"interactive","status":"busy","procStart":"1","updatedAt":{now}}}"#,
+            std::process::id()
+        );
+        std::fs::write(dir.join("reuse.json"), json).unwrap();
+        let views = query_registry_at(&dir);
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].status, UserStatus::Unknown);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn liveness_classification() {
+        assert_eq!(
+            classify(Liveness::Alive, "interactive", UserStatus::Working).0,
+            UserStatus::Working
+        );
+        assert_eq!(
+            classify(Liveness::Dead, "interactive", UserStatus::Working).0,
+            UserStatus::Unknown
+        );
+        assert!(classify(Liveness::Dead, "background", UserStatus::Working)
+            .1
+            .contains("后台"));
+        assert_eq!(
+            classify(Liveness::Unknown, "interactive", UserStatus::Idle).0,
+            UserStatus::Unknown
+        );
     }
 
     #[test]
