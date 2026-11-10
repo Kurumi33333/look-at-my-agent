@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
 agent-signal-core = { path = "../agent-signal-core" }
 agent-signal-collector = { path = "../agent-signal-collector" }
 provider-claude = { path = "../provider-claude" }

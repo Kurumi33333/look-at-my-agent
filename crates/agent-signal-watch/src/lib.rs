@@ -14,6 +14,7 @@ use agent_signal_core::{
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -275,6 +276,7 @@ pub struct Watcher {
     meta: HashMap<String, (String, String, Option<u32>)>, // session -> (name, cwd, pid)
     official_ids: std::collections::HashSet<String>,
     official_status: HashMap<String, UserStatus>,
+    codex_open: std::collections::HashSet<String>,
     seq: u64,
     last_official_ok: bool,
 }
@@ -289,6 +291,7 @@ impl Watcher {
             meta: HashMap::new(),
             official_ids: std::collections::HashSet::new(),
             official_status: HashMap::new(),
+            codex_open: std::collections::HashSet::new(),
             seq: 0,
             last_official_ok: false,
         }
@@ -401,34 +404,6 @@ impl Watcher {
                 }
             })
             .collect();
-
-        // 日志静默 >10 分钟：Working 不再成立，降级为 Unknown（不猜 Idle）
-        for v in out.iter_mut() {
-            if v.status != UserStatus::Working {
-                continue;
-            }
-            let path = self
-                .files
-                .iter()
-                .find(|(p, _)| {
-                    p.file_stem().and_then(|s| s.to_str()) == Some(v.session_id.as_str())
-                })
-                .map(|(p, _)| p.clone());
-            if let Some(path) = path {
-                if let Ok(md) = std::fs::metadata(&path) {
-                    let quiet = md
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .map(|d| d.as_secs() > 600)
-                        .unwrap_or(false);
-                    if quiet {
-                        v.status = UserStatus::Unknown;
-                        v.evidence = "日志已静默超过 10 分钟，无法确认".into();
-                    }
-                }
-            }
-        }
 
         out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
         out
@@ -557,16 +532,10 @@ impl Watcher {
         let codex_names = load_codex_names();
         self.files.clear();
         let home = std::env::var("USERPROFILE").unwrap_or_default();
-        let roots = [
-            (
-                PathBuf::from(&home).join(".claude/projects"),
-                Provider::Claude,
-            ),
-            (
-                PathBuf::from(&home).join(".codex/sessions"),
-                Provider::Codex,
-            ),
-        ];
+        let roots = [(
+            PathBuf::from(&home).join(".claude/projects"),
+            Provider::Claude,
+        )];
         for (root, provider) in roots {
             let mut stack = vec![root];
             while let Some(dir) = stack.pop() {
@@ -630,6 +599,42 @@ impl Watcher {
                 }
             }
         }
+
+        // Codex：只读 state_5.sqlite 的 threads 索引（权威元数据），不扫历史目录
+        if codex_alive {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let children = query_codex_child_ids();
+            let mut shown = 0usize;
+            for t in query_codex_threads() {
+                if shown >= 8 {
+                    break;
+                }
+                if children.contains(&t.id) {
+                    continue; // 子 Agent 不单独占灯
+                }
+                if now - t.updated_ms > 2 * 60 * 60 * 1000
+                    && classify_rollout(&t.rollout_path) != CodexLifecycle::Working
+                {
+                    continue;
+                }
+                if !t.rollout_path.exists() {
+                    continue;
+                }
+                let stem = t
+                    .rollout_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("codex")
+                    .to_string();
+                let cwd = t.cwd.trim_start_matches("\\\\?\\").to_string();
+                self.meta.insert(stem.clone(), (t.title.clone(), cwd, None));
+                self.files.push((t.rollout_path, Provider::Codex));
+                shown += 1;
+            }
+        }
     }
 
     fn tail_file(&mut self, path: &Path, provider: Provider) {
@@ -646,7 +651,7 @@ impl Watcher {
         let first_read = !self.cursors.contains_key(path);
         if first_read {
             // 读文件头 16KB，拿 session_meta 里的 cwd（Codex）
-            if let Ok(mut hf) = std::fs::File::open(path) {
+            if let Ok(mut hf) = open_shared(path) {
                 let mut head = vec![0u8; 16 * 1024];
                 if let Ok(n) = hf.read(&mut head) {
                     let text = String::from_utf8_lossy(&head[..n]);
@@ -658,11 +663,59 @@ impl Watcher {
                 }
             }
         }
+        if first_read && provider == Provider::Codex {
+            let base_id = SessionIdentity {
+                provider,
+                device_id: "local".into(),
+                config_root: "default".into(),
+                session_id: session.clone(),
+            };
+            // 先建立会话（Unknown），再按生命周期事件升级状态
+            let mut run = AgentEvent::new(
+                base_id.clone(),
+                EventKind::RunStarted,
+                EventSource::Transcript,
+            );
+            run.run_id = Some("log-run".into());
+            run.turn_id = None;
+            run.observation_id = format!("jsonl:{}:bootstrap-run", session);
+            let _ = self.collector.ingest(&run);
+            // 从 rollout 尾部判定当前回合状态：task_started / task_complete / turn_aborted
+            let lifecycle = classify_rollout(path);
+            if lifecycle != CodexLifecycle::Unknown {
+                let mut prompt = AgentEvent::new(
+                    base_id.clone(),
+                    EventKind::PromptSubmitted,
+                    EventSource::Transcript,
+                );
+                prompt.run_id = Some("log-run".into());
+                prompt.turn_id = Some("log-turn".into());
+                prompt.observation_id = format!("jsonl:{}:bootstrap-prompt", session);
+                let _ = self.collector.ingest(&prompt);
+                self.codex_open.insert(session.clone());
+                if matches!(
+                    lifecycle,
+                    CodexLifecycle::Completed | CodexLifecycle::Aborted
+                ) {
+                    let mut end =
+                        AgentEvent::new(base_id, EventKind::TurnFinished, EventSource::Transcript);
+                    end.run_id = Some("log-run".into());
+                    end.turn_id = Some("log-turn".into());
+                    end.observation_id = format!("jsonl:{}:bootstrap-end", session);
+                    let _ = self.collector.ingest(&end);
+                    self.codex_open.remove(&session);
+                }
+            }
+        }
         if !self.cursors.contains_key(path) {
             self.cursors.insert(
                 path.to_path_buf(),
                 Cursor {
-                    offset: len.saturating_sub(TAIL_BYTES),
+                    offset: len.saturating_sub(if provider == Provider::Codex {
+                        4 * 1024 * 1024
+                    } else {
+                        TAIL_BYTES
+                    }),
                     pending: Vec::new(),
                     session: session.clone(),
                     provider,
@@ -679,14 +732,22 @@ impl Watcher {
         if len == offset {
             return;
         }
-        let Ok(mut f) = std::fs::File::open(path) else {
+        let Ok(mut f) = open_shared(path) else {
+            eprintln!("[tail-open-fail] {}", path.display());
             return;
         };
         if f.seek(SeekFrom::Start(offset)).is_err() {
             return;
         }
         let mut buf = Vec::new();
-        if f.take(TAIL_BYTES).read_to_end(&mut buf).is_err() {
+        if f.take(if provider == Provider::Codex {
+            4 * 1024 * 1024
+        } else {
+            TAIL_BYTES
+        })
+        .read_to_end(&mut buf)
+        .is_err()
+        {
             return;
         }
         let mut data = pending;
@@ -707,6 +768,14 @@ impl Watcher {
             let _ = self.collector.ingest(&run);
         }
 
+        if provider == Provider::Codex {
+            eprintln!(
+                "[codex-read] {} bytes={} head={}",
+                session,
+                data.len(),
+                String::from_utf8_lossy(&data[..data.len().min(160)])
+            );
+        }
         let mut consumed = 0usize;
         for line in data.split_inclusive(|b| *b == b'\n') {
             if !line.ends_with(b"\n") {
@@ -839,7 +908,7 @@ fn map_codex(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
     match ty {
         "event_msg" => match payload.get("type")?.as_str()? {
             "user_message" => ev.kind = EventKind::PromptSubmitted,
-            "task_complete" => ev.kind = EventKind::TurnFinished,
+            "task_complete" | "turn_aborted" => ev.kind = EventKind::TurnFinished,
             _ => return None,
         },
         "response_item" => match payload.get("type")?.as_str()? {
@@ -867,6 +936,134 @@ fn map_codex(v: &serde_json::Value, ev: &mut AgentEvent) -> Option<()> {
         _ => return None,
     }
     Some(())
+}
+
+pub struct CodexThread {
+    pub id: String,
+    pub rollout_path: PathBuf,
+    pub cwd: String,
+    pub title: String,
+    pub updated_ms: i64,
+}
+
+/// 只读 `~/.codex/state_5.sqlite` 的 threads 表（官方本地索引）。
+/// 打开时使用 READ_ONLY + query_only，绝不写库。
+pub fn query_codex_threads() -> Vec<CodexThread> {
+    use rusqlite::{Connection, OpenFlags};
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let db = PathBuf::from(home).join(".codex/state_5.sqlite");
+    let Ok(conn) = Connection::open_with_flags(
+        &db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    let _ = conn.pragma_update(None, "query_only", true);
+    let Ok(mut stmt) = conn.prepare(
+        "select id, rollout_path, cwd, coalesce(nullif(title,''), name, ''), updated_at_ms \
+         from threads where archived = 0 order by updated_at_ms desc limit 30",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([], |r| {
+        Ok(CodexThread {
+            id: r.get(0)?,
+            rollout_path: PathBuf::from(r.get::<_, String>(1)?),
+            cwd: r.get(2)?,
+            title: r.get(3)?,
+            updated_ms: r.get::<_, i64>(4).unwrap_or(0),
+        })
+    });
+    match rows {
+        Ok(it) => it.filter_map(|x| x.ok()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CodexLifecycle {
+    Working,
+    Completed,
+    Aborted,
+    Unknown,
+}
+
+/// 从 rollout 尾部按 64KB → 512KB → 4MB 逐级放大，找最近一条生命周期事件。
+/// 找不到就 Unknown——绝不把“没看到”当成 idle。
+pub fn classify_rollout(path: &Path) -> CodexLifecycle {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = open_shared(path) else {
+        return CodexLifecycle::Unknown;
+    };
+    let Ok(size) = f.metadata().map(|m| m.len()) else {
+        return CodexLifecycle::Unknown;
+    };
+    for window in [64 * 1024u64, 512 * 1024, 4 * 1024 * 1024] {
+        let len = window.min(size);
+        if len == 0 {
+            break;
+        }
+        if f.seek(SeekFrom::Start(size - len)).is_err() {
+            return CodexLifecycle::Unknown;
+        }
+        let mut buf = vec![0u8; len as usize];
+        if f.read_exact(&mut buf).is_err() {
+            return CodexLifecycle::Unknown;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        for line in text.lines().rev() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if v.get("type").and_then(|x| x.as_str()) != Some("event_msg") {
+                continue;
+            }
+            match v
+                .get("payload")
+                .and_then(|p| p.get("type"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+            {
+                "task_started" => return CodexLifecycle::Working,
+                "task_complete" => return CodexLifecycle::Completed,
+                "turn_aborted" => return CodexLifecycle::Aborted,
+                _ => {}
+            }
+        }
+        if len >= size {
+            break;
+        }
+    }
+    CodexLifecycle::Unknown
+}
+/// Codex 会独占打开正在写入的 rollout；必须用共享读写方式打开，否则读不到活跃会话。
+fn open_shared(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x0000_0007) // READ | WRITE | DELETE
+        .open(path)
+}
+fn query_codex_child_ids() -> std::collections::HashSet<String> {
+    use rusqlite::{Connection, OpenFlags};
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let db = PathBuf::from(home).join(".codex/state_5.sqlite");
+    let mut out = std::collections::HashSet::new();
+    if let Ok(conn) = Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        if let Ok(mut stmt) = conn.prepare("select child_thread_id from thread_spawn_edges") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for id in rows.flatten() {
+                    out.insert(id);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn id_from_stem(stem: &str) -> Option<String> {
@@ -967,6 +1164,20 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].status, UserStatus::Idle);
         assert_eq!(v[0].session_id, "s1");
+    }
+
+    #[test]
+    fn threads_query_smoke() {
+        let t = query_codex_threads();
+        eprintln!("[threads] count={}", t.len());
+        for x in t.iter().take(8) {
+            eprintln!(
+                "  {} {} {}",
+                &x.id[..8.min(x.id.len())],
+                x.updated_ms,
+                x.title
+            );
+        }
     }
 
     #[test]
