@@ -237,6 +237,23 @@ fn demo_event(
 }
 
 /// 每 1.5s 推进一步演示脚本；返回是否推进
+fn agg_rank(s: &UserStatus) -> u8 {
+    match s {
+        UserStatus::Failed => 5,
+        UserStatus::WaitingUser => 4,
+        UserStatus::Working => 3,
+        UserStatus::Idle | UserStatus::Ended => 2,
+        UserStatus::Unknown => 1,
+    }
+}
+
+fn aggregate_worst(statuses: &[UserStatus]) -> UserStatus {
+    statuses
+        .iter()
+        .max_by_key(|s| agg_rank(s))
+        .copied()
+        .unwrap_or(UserStatus::Unknown)
+}
 fn refresh_from_watch() -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1247,7 +1264,11 @@ fn main() {
         }
         install_tray(hwnd);
         hookpipe::spawn();
-        let _ = SetTimer(hwnd, 1, 500, None);
+        let interval = std::env::var("LAMA_TIMER_MS")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(500);
+        let _ = SetTimer(hwnd, 1, interval, None);
         // 独立动画线程：40ms 发一次重绘消息，避免定时器被消息循环饿死
         {
             let hwnd_copy = hwnd.0 as isize;
@@ -1270,5 +1291,20 @@ fn main() {
             let _ = TranslateMessage(&msg);
             let _ = DispatchMessageW(&msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod agg_tests {
+    use super::*;
+
+    #[test]
+    fn aggregation_prioritizes_actionable_states() {
+        use UserStatus::*;
+        assert_eq!(aggregate_worst(&[Working, WaitingUser]), WaitingUser);
+        assert_eq!(aggregate_worst(&[Working, Failed]), Failed);
+        assert_eq!(aggregate_worst(&[WaitingUser, Failed]), Failed);
+        assert_eq!(aggregate_worst(&[Idle, Unknown]), Idle);
+        assert_eq!(aggregate_worst(&[]), Unknown);
     }
 }

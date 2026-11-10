@@ -608,12 +608,15 @@ impl Watcher {
                 .unwrap_or(0);
             let children: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut shown = 0usize;
-            for t in query_codex_threads() {
-                if shown >= 8 {
-                    break;
-                }
+            let threads = query_codex_threads();
+            let mut included = 0usize;
+            let mut deferred: Vec<&CodexThread> = Vec::new();
+            for t in &threads {
                 if children.contains(&t.id) {
-                    continue; // 子 Agent 不单独占灯
+                    continue;
+                }
+                if !t.rollout_path.exists() {
+                    continue;
                 }
                 let window_min = std::env::var("LAMA_WINDOW_MIN")
                     .ok()
@@ -626,22 +629,26 @@ impl Watcher {
                     .and_then(|x| x.elapsed().ok())
                     .map(|d| d.as_secs() < 10 * 60)
                     .unwrap_or(false);
-                if !recent && !hot {
-                    continue;
+                if recent || hot {
+                    if included >= 8 {
+                        break;
+                    }
+                    add_codex_thread(&mut self.meta, &mut self.files, t);
+                    included += 1;
+                } else {
+                    deferred.push(t);
                 }
-                if !t.rollout_path.exists() {
-                    continue;
+            }
+            // 长任务兜底：对未进入近期窗口的会话做一次生命周期检查，Working 仍保留。
+            // 结果按文件签名缓存，后续扫描几乎无成本。
+            for t in deferred.into_iter().take(8) {
+                if included >= 8 {
+                    break;
                 }
-                let stem = t
-                    .rollout_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("codex")
-                    .to_string();
-                let cwd = t.cwd.trim_start_matches("\\\\?\\").to_string();
-                self.meta.insert(stem.clone(), (t.title.clone(), cwd, None));
-                self.files.push((t.rollout_path, Provider::Codex));
-                shown += 1;
+                if classify_rollout(&t.rollout_path) == CodexLifecycle::Working {
+                    add_codex_thread(&mut self.meta, &mut self.files, t);
+                    included += 1;
+                }
             }
         }
     }
@@ -956,6 +963,21 @@ pub struct CodexThread {
     pub updated_ms: i64,
 }
 
+fn add_codex_thread(
+    meta: &mut HashMap<String, (String, String, Option<u32>)>,
+    files: &mut Vec<(PathBuf, Provider)>,
+    t: &CodexThread,
+) {
+    let stem = t
+        .rollout_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("codex")
+        .to_string();
+    let cwd = t.cwd.trim_start_matches("\\\\?\\").to_string();
+    meta.insert(stem, (t.title.clone(), cwd, None));
+    files.push((t.rollout_path.clone(), Provider::Codex));
+}
 /// 只读 `~/.codex/state_5.sqlite` 的 threads 表（官方本地索引）。
 /// 打开时使用 READ_ONLY + query_only，绝不写库。
 pub fn query_codex_threads() -> Vec<CodexThread> {
