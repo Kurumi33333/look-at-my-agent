@@ -27,3 +27,12 @@ storage-state.json
 storage_state.json
 cookies.json
 *.har
+
+# Private local browser automation and debugging output
+.playwright-mcp/
+.playwright-cli/
+.impeccable/live/
+/native[0-9]*.png
+/tip[0-9]*.png
+/popup.png
+/okcard.png
