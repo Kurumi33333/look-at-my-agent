@@ -139,3 +139,5 @@ jobs:
               if len(paths[k])<25: paths[k].add(p[:220])
           print('TRUFFLE_SUMMARY '+json.dumps({'counts':dict(counts),'paths':{k:sorted(v) for k,v in paths.items()}},ensure_ascii=True))
           PY
+
+# Run again on the rewritten history after the targeted cleanup.
